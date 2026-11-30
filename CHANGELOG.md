@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.6.1
+
+- No stored answers: nothing Dalux returns is kept between tool calls. The
+  project modules for the Box Pro pre-check (previously cached for 5 minutes)
+  and the project list used to resolve a project number or name (previously
+  cached for 60 seconds) are now read fresh on every call, so a license
+  change or a renamed project shows up on the next call.
+  `rememberProjectModules`, `forgetProjectList` and the cache constants are
+  gone, and `resolveProjectRef` no longer takes a `now` option.
+- CI: every `actions/checkout` step runs with `persist-credentials: false`.
+
 ## 0.6.0
 
 - New read tool `dalux_get_file_link` and gateway method `openFile` (#62): a

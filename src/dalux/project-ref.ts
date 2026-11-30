@@ -15,7 +15,7 @@ import { allowedProjectIds, isToolDisabled } from './policy.js';
  * - A value that looks like an internal id, or that is listed in
  *   DALUX_ALLOWED_PROJECT_IDS, is used unchanged without any extra request.
  * - Anything else is looked up in the project list (GET /5.1/projects,
- *   cached per client instance for a short time). Exact projectId, exact
+ *   read fresh for every reference; nothing is kept between calls). Exact projectId, exact
  *   project number and exact name (both trimmed and case-insensitive) are
  *   matched together; matches that point at more than one project are
  *   ambiguous. No match, or an ambiguous one, is a ProjectRefError.
@@ -42,10 +42,6 @@ const INTERNAL_ID_PATTERN = /^(?:\d{12,}|[A-Z]\d{15,})$/;
 /** The project list the lookup reads (GET). */
 export const PROJECT_LIST_PATH = '/5.1/projects';
 
-/** How long a fetched project list is reused. */
-export const PROJECT_LIST_TTL_MS = 60 * 1000;
-/** How long a failed project list lookup suppresses another one. */
-export const PROJECT_LIST_FAILURE_TTL_MS = 15 * 1000;
 /** Candidates listed in a ProjectRefError. */
 export const MAX_CANDIDATES = 5;
 /** Shortest reference that gets similar-project hints. */
@@ -69,7 +65,6 @@ export interface ProjectRefResolution {
 export interface ResolveOptions {
   /** Accept only an exact project id (write tools). */
   exactOnly?: boolean;
-  now?: number;
 }
 
 export class ProjectRefError extends Error {
@@ -82,30 +77,11 @@ export class ProjectRefError extends Error {
 /** Fixed audit text for a ProjectRefError, so no project names reach the audit log. */
 export const PROJECT_REF_AUDIT_MESSAGE = 'project reference not resolved (ambiguous/unknown)';
 
-interface ListEntry {
-  /** undefined: the lookup failed; pass references through until expiresAt. */
+interface ProjectList {
+  /** undefined: the lookup failed; the reference is passed through unchanged. */
   projects: ProjectSummary[] | undefined;
   /** More projects exist than one lookup reads. */
   truncated: boolean;
-  expiresAt: number;
-}
-
-interface ClientCache {
-  entry?: ListEntry;
-  inFlight?: Promise<ListEntry>;
-  /** Bumped by forgetProjectList; a lookup started earlier does not store its result. */
-  generation: number;
-}
-
-const caches = new WeakMap<DaluxClient, ClientCache>();
-
-function cacheFor(client: DaluxClient): ClientCache {
-  let cache = caches.get(client);
-  if (!cache) {
-    cache = { generation: 0 };
-    caches.set(client, cache);
-  }
-  return cache;
 }
 
 export function looksLikeInternalProjectId(value: string): boolean {
@@ -143,40 +119,14 @@ export function projectSummary(item: unknown): ProjectSummary | undefined {
   return { projectId, number: text(data?.number), projectName: text(data?.projectName) };
 }
 
-async function loadProjects(client: DaluxClient, now: number): Promise<ListEntry> {
-  const cache = cacheFor(client);
-  if (cache.entry && cache.entry.expiresAt > now) {
-    return cache.entry;
-  }
-  if (cache.inFlight) {
-    return cache.inFlight;
-  }
-  const generation = cache.generation;
-  const lookup = (async (): Promise<ListEntry> => {
-    let entry: ListEntry;
-    try {
-      const result = await fetchPages(client, PROJECT_LIST_PATH, { maxPages: MAX_PAGES_LIMIT });
-      const projects = result.items.map(projectSummary).filter((p): p is ProjectSummary => p !== undefined);
-      entry = {
-        projects,
-        truncated: result.nextPage !== undefined && !result.endOfIncrementalStream,
-        expiresAt: now + PROJECT_LIST_TTL_MS,
-      };
-    } catch {
-      entry = { projects: undefined, truncated: false, expiresAt: now + PROJECT_LIST_FAILURE_TTL_MS };
-    }
-    if (cache.generation === generation) {
-      cache.entry = entry;
-    }
-    return entry;
-  })();
-  cache.inFlight = lookup;
+/** The project list, read fresh from Dalux on every call; nothing is kept afterwards. */
+async function loadProjects(client: DaluxClient): Promise<ProjectList> {
   try {
-    return await lookup;
-  } finally {
-    if (cache.inFlight === lookup) {
-      cache.inFlight = undefined;
-    }
+    const result = await fetchPages(client, PROJECT_LIST_PATH, { maxPages: MAX_PAGES_LIMIT });
+    const projects = result.items.map(projectSummary).filter((p): p is ProjectSummary => p !== undefined);
+    return { projects, truncated: result.nextPage !== undefined && !result.endOfIncrementalStream };
+  } catch {
+    return { projects: undefined, truncated: false };
   }
 }
 
@@ -232,7 +182,7 @@ export async function resolveProjectRef(
     return { projectId: ref, matchedBy: 'id' };
   }
 
-  const entry = await loadProjects(client, options.now ?? Date.now());
+  const entry = await loadProjects(client);
   if (!entry.projects) {
     return { projectId: ref, matchedBy: 'id' };
   }
@@ -308,14 +258,4 @@ export async function resolveProjectRef(
           ? 'Call dalux_list_projects and pass the projectId of the project.'
           : 'Pass the internal projectId of the project.'),
   );
-}
-
-/** Forget the cached project list of a client (after a project is created or renamed). */
-export function forgetProjectList(client: DaluxClient): void {
-  const cache = caches.get(client);
-  if (cache) {
-    cache.entry = undefined;
-    cache.inFlight = undefined;
-    cache.generation += 1;
-  }
 }

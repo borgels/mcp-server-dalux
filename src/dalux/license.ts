@@ -35,53 +35,11 @@ export class LicenseError extends Error {
   }
 }
 
-/** How long known modules are reused. */
-export const MODULE_CACHE_TTL_MS = 5 * 60 * 1000;
-/** How long an unknown result (failed lookup, no modules) suppresses another lookup. */
-export const UNKNOWN_CACHE_TTL_MS = 60 * 1000;
-export const MODULE_CACHE_MAX_ENTRIES = 500;
 /** Upper bound for the lookup timeout (DALUX_TIMEOUT_MS applies when lower). */
 export const LOOKUP_TIMEOUT_MS = 5000;
 
 /** Box tiers from the spec that are not Box Pro. */
 const NON_PRO_BOX_TIERS = new Set(['light', 'basic', 'standard', 'field']);
-
-interface CacheEntry {
-  /** undefined: unknown, do not look up again before expiresAt. */
-  modules: ProjectModule[] | undefined;
-  expiresAt: number;
-}
-
-interface ClientCache {
-  entries: Map<string, CacheEntry>;
-  inFlight: Map<string, Promise<ProjectModule[] | undefined>>;
-}
-
-const caches = new WeakMap<DaluxClient, ClientCache>();
-
-function cacheFor(client: DaluxClient): ClientCache {
-  let cache = caches.get(client);
-  if (!cache) {
-    cache = { entries: new Map(), inFlight: new Map() };
-    caches.set(client, cache);
-  }
-  return cache;
-}
-
-function store(cache: ClientCache, projectId: string, modules: ProjectModule[] | undefined, now: number): void {
-  cache.entries.delete(projectId);
-  cache.entries.set(projectId, {
-    modules,
-    expiresAt: now + (modules ? MODULE_CACHE_TTL_MS : UNKNOWN_CACHE_TTL_MS),
-  });
-  while (cache.entries.size > MODULE_CACHE_MAX_ENTRIES) {
-    const oldest = cache.entries.keys().next().value;
-    if (oldest === undefined) {
-      break;
-    }
-    cache.entries.delete(oldest);
-  }
-}
 
 /** The modules array of a project response (`{ data: { modules } }` or `{ modules }`), if present. */
 export function modulesFromProject(response: unknown): ProjectModule[] | undefined {
@@ -91,57 +49,18 @@ export function modulesFromProject(response: unknown): ProjectModule[] | undefin
   return Array.isArray(modules) ? (modules as ProjectModule[]) : undefined;
 }
 
-/** Remember the modules of a project response fetched elsewhere (e.g. dalux_get_project). */
-export function rememberProjectModules(
-  client: DaluxClient,
-  projectId: string,
-  response: unknown,
-  now: number = Date.now(),
-): ProjectModule[] | undefined {
-  const modules = modulesFromProject(response);
-  if (modules) {
-    store(cacheFor(client), projectId, modules, now);
-  }
-  return modules;
-}
-
 /**
- * The project's modules from the cache or a single GET /5.0/projects/{id}
- * (one attempt, short timeout). Concurrent lookups for a project share one
- * request. Returns undefined when unknown; an unknown result is remembered
- * briefly so a project without readable modules is not looked up on every
- * call.
+ * The project's modules from a single GET /5.0/projects/{id} (one attempt,
+ * short timeout), fetched fresh on every call: nothing Dalux answers is kept
+ * between tool calls. Returns undefined when the lookup fails or the response
+ * has no readable modules.
  */
-export async function getProjectModules(
-  client: DaluxClient,
-  projectId: string,
-  now: number = Date.now(),
-): Promise<ProjectModule[] | undefined> {
-  const cache = cacheFor(client);
-  const cached = cache.entries.get(projectId);
-  if (cached && cached.expiresAt > now) {
-    return cached.modules;
-  }
-  const pending = cache.inFlight.get(projectId);
-  if (pending) {
-    return pending;
-  }
-  const lookup = (async () => {
-    let modules: ProjectModule[] | undefined;
-    try {
-      const response = await client.getOnce(`/5.0/projects/${encodePathParam(projectId, 'projectId')}`, LOOKUP_TIMEOUT_MS);
-      modules = modulesFromProject(response);
-    } catch {
-      modules = undefined;
-    }
-    store(cache, projectId, modules, now);
-    return modules;
-  })();
-  cache.inFlight.set(projectId, lookup);
+export async function getProjectModules(client: DaluxClient, projectId: string): Promise<ProjectModule[] | undefined> {
   try {
-    return await lookup;
-  } finally {
-    cache.inFlight.delete(projectId);
+    const response = await client.getOnce(`/5.0/projects/${encodePathParam(projectId, 'projectId')}`, LOOKUP_TIMEOUT_MS);
+    return modulesFromProject(response);
+  } catch {
+    return undefined;
   }
 }
 
@@ -188,7 +107,7 @@ export async function requireBoxPro(client: DaluxClient, projectId: string): Pro
   }
   throw new LicenseError(
     `The Dalux Build API's Box endpoints require Box Pro; the project has Box ${blocker}. ` +
-      'Based on the project modules, cached for up to 5 minutes; dalux_get_project refreshes them after a license change.',
+      'Based on the project modules Dalux reports for the project right now.',
   );
 }
 

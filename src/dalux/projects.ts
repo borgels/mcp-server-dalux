@@ -4,8 +4,7 @@ import { fetchPages, type FetchPagesOptions, type PageResult } from './paginatio
 import { assertWritesEnabled } from './policy.js';
 import { encodePathParam } from '../path-params.js';
 import { nestedFailureText } from '../errors.js';
-import { licenseSummary, rememberProjectModules } from './license.js';
-import { forgetProjectList } from './project-ref.js';
+import { licenseSummary, modulesFromProject } from './license.js';
 
 /**
  * Request bodies for project writes, following the PostProject and
@@ -112,7 +111,7 @@ export async function getProject(
   input: { projectId: string; includeMetadata?: boolean },
 ): Promise<unknown> {
   const project = await client.get(`/5.0/projects/${encodePathParam(input.projectId, 'projectId')}`);
-  const modules = rememberProjectModules(client, input.projectId, project);
+  const modules = modulesFromProject(project);
   // Server-added compact view of the modules (Box/Field tier, restrictions),
   // next to the raw data. Never replaces a field Dalux returned.
   const summary = modules ? licenseSummary(modules) : undefined;
@@ -161,9 +160,7 @@ export async function createProject(
   assertWritesEnabled('dalux_create_project');
   const body = stripReadOnly(parseBody(postProjectSchema, input.body, 'project create body'), POST_PROJECT_READ_ONLY);
   assertNotEmpty(body, 'project create body');
-  const created = await client.post('/5.0/projects', body, { adminEmail: input.adminEmail });
-  forgetProjectList(client);
-  return created;
+  return client.post('/5.0/projects', body, { adminEmail: input.adminEmail });
 }
 
 export async function updateProject(
@@ -173,9 +170,7 @@ export async function updateProject(
   assertWritesEnabled('dalux_update_project');
   const patch = stripReadOnly(parseBody(patchProjectSchema, input.patch, 'project patch'), PATCH_PROJECT_READ_ONLY);
   assertNotEmpty(patch, 'project patch');
-  const updated = await client.patch(`/5.0/projects/${encodePathParam(input.projectId, 'projectId')}`, patch);
-  forgetProjectList(client);
-  return updated;
+  return client.patch(`/5.0/projects/${encodePathParam(input.projectId, 'projectId')}`, patch);
 }
 
 /**
