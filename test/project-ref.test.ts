@@ -5,8 +5,6 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { DaluxClient } from '../src/dalux/client.js';
 import {
   looksLikeInternalProjectId,
-  forgetProjectList,
-  PROJECT_LIST_TTL_MS,
   PROJECT_REF_AUDIT_MESSAGE,
   resolveProjectRef,
 } from '../src/dalux/project-ref.js';
@@ -95,7 +93,12 @@ describe('project references', () => {
     const { gw, fetchImpl } = gateway({ [`${BASE}/5.1/projects`]: list, [tasksOf(LETTER_ID)]: PAGE, [tasksOf(HARBOUR)]: PAGE });
     expect((await gw.callTool('list_tasks', { projectId: 'S2024' })).isError).toBeUndefined();
     expect((await gw.callTool('list_tasks', { projectId: 'S-1234' })).isError).toBeUndefined();
-    expect(calledPaths(fetchImpl)).toEqual(['/5.1/projects', `/5.2/projects/${LETTER_ID}/tasks`, `/5.2/projects/${HARBOUR}/tasks`]);
+    expect(calledPaths(fetchImpl)).toEqual([
+      '/5.1/projects',
+      `/5.2/projects/${LETTER_ID}/tasks`,
+      '/5.1/projects',
+      `/5.2/projects/${HARBOUR}/tasks`,
+    ]);
 
     process.env.DALUX_ENABLE_WRITES = 'true';
     for (const [ref, id] of [['S2024', LETTER_ID], ['S-1234', HARBOUR]] as const) {
@@ -179,8 +182,8 @@ describe('project references', () => {
     expect(nameText).not.toMatch(/name "|number "/);
     expect(nameText).toContain(SCHOOL_A);
     expect(nameText).toContain(SCHOOL_B);
-    // The list is read once (cached); no task request is made.
-    expect(calledPaths(fetchImpl)).toEqual(['/5.1/projects']);
+    // The list is read fresh for each call; no task request is made.
+    expect(calledPaths(fetchImpl)).toEqual(['/5.1/projects', '/5.1/projects']);
   });
 
   it('reports a reference that matches nothing, with similar projects when there are any', async () => {
@@ -246,29 +249,18 @@ describe('project references', () => {
     expect(calledPaths(fetchImpl)).not.toContain(`/5.2/projects/${SCHOOL_A}/tasks`);
   });
 
-  it('caches the project list per client instance', async () => {
-    const fetchA = stubFetch({ [`${BASE}/5.1/projects`]: LIST });
-    const fetchB = stubFetch({ [`${BASE}/5.1/projects`]: LIST });
-    const a = new DaluxClient({ apiKey: 'k', baseUrl: BASE, fetchImpl: fetchA as unknown as typeof fetch });
-    const b = new DaluxClient({ apiKey: 'k', baseUrl: BASE, fetchImpl: fetchB as unknown as typeof fetch });
-
-    expect(await resolveProjectRef(a, '10001', { now: 0 })).toMatchObject({ projectId: HARBOUR, matchedBy: 'number' });
-    expect(await resolveProjectRef(a, 'North Depot', { now: 1000 })).toMatchObject({ projectId: DEPOT_N, matchedBy: 'name' });
-    expect(fetchA).toHaveBeenCalledTimes(1);
-
-    expect(await resolveProjectRef(b, '10001', { now: 0 })).toMatchObject({ projectId: HARBOUR, matchedBy: 'number' });
-    expect(fetchB).toHaveBeenCalledTimes(1);
-
-    await resolveProjectRef(a, '10001', { now: PROJECT_LIST_TTL_MS + 1 });
-    expect(fetchA).toHaveBeenCalledTimes(2);
-  });
-
-  it('shares one project list request between concurrent lookups', async () => {
-    const fetchImpl = stubFetch({ [`${BASE}/5.1/projects`]: LIST });
+  it('reads the project list fresh on every lookup', async () => {
+    const routes: Record<string, Stub> = { [`${BASE}/5.1/projects`]: LIST };
+    const fetchImpl = stubFetch(routes);
     const client = new DaluxClient({ apiKey: 'k', baseUrl: BASE, fetchImpl: fetchImpl as unknown as typeof fetch });
-    const results = await Promise.all(['10001', '10002', 'North Depot'].map(ref => resolveProjectRef(client, ref, { now: 0 })));
-    expect(results.map(r => r.projectId)).toEqual([HARBOUR, SCHOOL_A, DEPOT_N]);
-    expect(fetchImpl).toHaveBeenCalledTimes(1);
+
+    expect(await resolveProjectRef(client, '10001')).toMatchObject({ projectId: HARBOUR, matchedBy: 'number' });
+    // The project list changes between the calls: number 10001 now belongs to another project.
+    routes[`${BASE}/5.1/projects`] = {
+      body: { items: [{ data: { projectId: SCHOOL_A, number: '10001', projectName: 'Renumbered School' } }], links: [] },
+    };
+    expect(await resolveProjectRef(client, '10001')).toMatchObject({ projectId: SCHOOL_A, matchedBy: 'number' });
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
   });
 
   it('records the resolved id in the audit log', async () => {
@@ -339,12 +331,13 @@ describe('project reference safeguards', () => {
     expect(calledPaths(fetchImpl).at(-1)).toBe('/5.2/projects/10001/tasks');
     expect(calledPaths(fetchImpl)).not.toContain(`/5.2/projects/${HARBOUR}/tasks`);
 
-    // Write: refused before any write request.
+    // Write: refused before any write request (only the project list is read again).
     fetchImpl.mockClear();
     const write = await gw.callTool('change_project', { action: 'update', projectId: '10001', patch: { projectName: 'X' } });
     expect(write.isError).toBe(true);
     expect(write.content[0]?.text).toContain('too long to read completely');
-    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(calledPaths(fetchImpl).every(path => path === '/5.1/projects')).toBe(true);
+    expect(fetchImpl.mock.calls.some(([, init]) => (init as RequestInit | undefined)?.method === 'PATCH')).toBe(false);
   });
 
   it('treats a value that is one project number and another project name as ambiguous', async () => {
@@ -406,7 +399,8 @@ describe('project reference safeguards', () => {
     });
     expect(upload.isError).toBe(true);
     expect(upload.content[0]?.text).toContain(`Retry with projectId ${HARBOUR}`);
-    expect(calledPaths(fetchImpl)).toEqual(['/5.1/projects']);
+    // One project list read per call, and no write request.
+    expect(calledPaths(fetchImpl)).toEqual(['/5.1/projects', '/5.1/projects', '/5.1/projects']);
   });
 
   it('gives no similar-project hints for references shorter than three characters', async () => {
@@ -456,16 +450,6 @@ describe('project reference safeguards', () => {
       expect(line.target).toHaveProperty('projectIdSha256');
     }
     expect(JSON.stringify(lines)).not.toContain('Some Project Name');
-  });
-
-  it('does not keep a project list fetched before the cache was cleared', async () => {
-    const fetchImpl = stubFetch({ [`${BASE}/5.1/projects`]: LIST });
-    const client = new DaluxClient({ apiKey: 'k', baseUrl: BASE, fetchImpl: fetchImpl as unknown as typeof fetch });
-    const pending = resolveProjectRef(client, '10001', { now: 0 });
-    forgetProjectList(client);
-    await pending;
-    await resolveProjectRef(client, '10001', { now: 1 });
-    expect(fetchImpl).toHaveBeenCalledTimes(2);
   });
 });
 

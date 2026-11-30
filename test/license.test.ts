@@ -7,10 +7,6 @@ import {
   boxProBlocker,
   getProjectModules,
   licenseSummary,
-  MODULE_CACHE_MAX_ENTRIES,
-  MODULE_CACHE_TTL_MS,
-  rememberProjectModules,
-  UNKNOWN_CACHE_TTL_MS,
   type ProjectModule,
 } from '../src/dalux/license.js';
 import { checkInputPolicy, projectIdInLink, validatePolicyConfig } from '../src/dalux/policy.js';
@@ -85,7 +81,7 @@ describe('Box Pro pre-check', () => {
     const result = await gw.callTool(tool, input);
     expect(result.isError).toBe(true);
     expect(result.content[0]?.text).toContain(BOX_PRO_MESSAGE);
-    expect(result.content[0]?.text).toContain('dalux_get_project refreshes them');
+    expect(result.content[0]?.text).toContain('Dalux reports for the project right now');
     expect(calls(fetchImpl)).toEqual(['GET /5.0/projects/900000000000000001']);
   });
 
@@ -154,11 +150,27 @@ describe('Box Pro pre-check', () => {
     ]);
   });
 
-  it('calls the Box endpoint with Box Pro and caches the module lookup', async () => {
+  it('calls the Box endpoint with Box Pro and looks the modules up fresh on every call', async () => {
     const { gw, fetchImpl } = gateway({ [PROJECT]: { body: PRO }, [AREAS]: { body: PAGE } });
     expect((await gw.callTool('list_file_areas', { projectId: '900000000000000001' })).isError).toBeFalsy();
     expect((await gw.callTool('list_file_areas', { projectId: '900000000000000001' })).isError).toBeFalsy();
-    expect(calls(fetchImpl)).toEqual(['GET /5.0/projects/900000000000000001', 'GET /5.1/projects/900000000000000001/file_areas', 'GET /5.1/projects/900000000000000001/file_areas']);
+    expect(calls(fetchImpl)).toEqual([
+      'GET /5.0/projects/900000000000000001',
+      'GET /5.1/projects/900000000000000001/file_areas',
+      'GET /5.0/projects/900000000000000001',
+      'GET /5.1/projects/900000000000000001/file_areas',
+    ]);
+  });
+
+  it('reflects a license change on the next call (nothing is kept)', async () => {
+    const routes: Record<string, Stub> = { [PROJECT]: { body: LIGHT }, [AREAS]: { body: PAGE } };
+    const { gw, fetchImpl } = gateway(routes);
+    expect((await gw.callTool('list_file_areas', { projectId: '900000000000000001' })).isError).toBe(true);
+    routes[PROJECT] = { body: PRO };
+    expect((await gw.callTool('list_file_areas', { projectId: '900000000000000001' })).isError).toBeFalsy();
+    routes[PROJECT] = { body: LIGHT };
+    expect((await gw.callTool('list_file_areas', { projectId: '900000000000000001' })).isError).toBe(true);
+    expect(calls(fetchImpl).filter(call => call === 'GET /5.0/projects/900000000000000001')).toHaveLength(3);
   });
 
   it('can be turned off with DALUX_LICENSE_PRECHECK=false', async () => {
@@ -198,11 +210,16 @@ describe('module lookup failures', () => {
     ['HTTP 404', { status: 404, body: { errorCode: 'E40401' } }],
     ['no modules', { body: { data: { projectId: '900000000000000001' } } }],
     ['non-JSON body', { raw: 'not json' }],
-  ] as Array<[string, Stub]>)('%s falls through and is remembered as unknown', async (_label, lookup) => {
+  ] as Array<[string, Stub]>)('%s falls through and is looked up again on the next call', async (_label, lookup) => {
     const { gw, fetchImpl } = areasAfter(lookup);
     expect((await gw.callTool('list_file_areas', { projectId: '900000000000000001' })).isError).toBeFalsy();
     expect((await gw.callTool('list_file_areas', { projectId: '900000000000000001' })).isError).toBeFalsy();
-    expect(calls(fetchImpl)).toEqual(['GET /5.0/projects/900000000000000001', 'GET /5.1/projects/900000000000000001/file_areas', 'GET /5.1/projects/900000000000000001/file_areas']);
+    expect(calls(fetchImpl)).toEqual([
+      'GET /5.0/projects/900000000000000001',
+      'GET /5.1/projects/900000000000000001/file_areas',
+      'GET /5.0/projects/900000000000000001',
+      'GET /5.1/projects/900000000000000001/file_areas',
+    ]);
   });
 
   it('makes a single attempt on 429 and does not wait for Retry-After', async () => {
@@ -246,48 +263,31 @@ describe('module lookup failures', () => {
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 
-  it('shares one in-flight lookup between concurrent calls', async () => {
-    const { gw, fetchImpl } = gateway({ [PROJECT]: { body: PRO }, [AREAS]: { body: PAGE } });
-    const results = await Promise.all(Array.from({ length: 6 }, () => gw.callTool('list_file_areas', { projectId: '900000000000000001' })));
-    expect(results.every(result => !result.isError)).toBe(true);
-    expect(calls(fetchImpl).filter(call => call === 'GET /5.0/projects/900000000000000001')).toHaveLength(1);
-  });
 });
 
-describe('module cache', () => {
-  function client(routes: Record<string, Stub>) {
-    const fetchImpl = stubFetch(routes);
-    return { client: new DaluxClient({ apiKey: 'k', fetchImpl: fetchImpl as unknown as typeof fetch }), fetchImpl };
-  }
-
-  it('expires known modules after 5 minutes and unknown results after 60 s', async () => {
-    const { client: c, fetchImpl } = client({ [PROJECT]: { body: PRO } });
-    await getProjectModules(c, '900000000000000001', 0);
-    await getProjectModules(c, '900000000000000001', MODULE_CACHE_TTL_MS - 1);
-    expect(fetchImpl).toHaveBeenCalledTimes(1);
-    await getProjectModules(c, '900000000000000001', MODULE_CACHE_TTL_MS + 1);
+describe('module lookup', () => {
+  it('fetches the modules fresh on every call', async () => {
+    let call = 0;
+    const fetchImpl = vi.fn(async () => {
+      call += 1;
+      const body = call === 1 ? LIGHT : PRO;
+      return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
+    });
+    const client = new DaluxClient({ apiKey: 'k', fetchImpl: fetchImpl as unknown as typeof fetch });
+    expect(await getProjectModules(client, '900000000000000001')).toEqual(LIGHT.data.modules);
+    expect(await getProjectModules(client, '900000000000000001')).toEqual(PRO.data.modules);
     expect(fetchImpl).toHaveBeenCalledTimes(2);
-
-    expect(await getProjectModules(c, 'missing', 0)).toBeUndefined();
-    expect(await getProjectModules(c, 'missing', UNKNOWN_CACHE_TTL_MS - 1)).toBeUndefined();
-    expect(fetchImpl).toHaveBeenCalledTimes(3);
-    expect(await getProjectModules(c, 'missing', UNKNOWN_CACHE_TTL_MS + 1)).toBeUndefined();
-    expect(fetchImpl).toHaveBeenCalledTimes(4);
   });
 
-  it('is bounded and per client', async () => {
-    const { client: c, fetchImpl } = client({});
-    for (let i = 0; i <= MODULE_CACHE_MAX_ENTRIES; i += 1) {
-      rememberProjectModules(c, `p${i}`, PRO);
-    }
-    expect(await getProjectModules(c, `p${MODULE_CACHE_MAX_ENTRIES}`)).toEqual(PRO.data.modules);
-    expect(fetchImpl).not.toHaveBeenCalled();
-    expect(await getProjectModules(c, 'p0')).toBeUndefined();
-    expect(fetchImpl).toHaveBeenCalledTimes(1);
-
-    const other = client({});
-    expect(await getProjectModules(other.client, `p${MODULE_CACHE_MAX_ENTRIES}`)).toBeUndefined();
-    expect(other.fetchImpl).toHaveBeenCalledTimes(1);
+  it('does not keep the modules read by dalux_get_project', async () => {
+    const { gw, fetchImpl } = gateway({ [PROJECT]: { body: PRO }, [AREAS]: { body: PAGE } });
+    await gw.callTool('get_project', { projectId: '900000000000000001' });
+    expect((await gw.callTool('list_file_areas', { projectId: '900000000000000001' })).isError).toBeFalsy();
+    expect(calls(fetchImpl)).toEqual([
+      'GET /5.0/projects/900000000000000001',
+      'GET /5.0/projects/900000000000000001',
+      'GET /5.1/projects/900000000000000001/file_areas',
+    ]);
   });
 
   it('summarises modules', () => {
@@ -330,15 +330,6 @@ describe('dalux_get_project license summary', () => {
   it('leaves the result unchanged when the project has no modules', async () => {
     const { gw } = gateway({ [PROJECT]: { body: { data: { projectId: '900000000000000001' } } } });
     expect((await gw.callTool('get_project', { projectId: '900000000000000001' })).structuredContent).toEqual({ data: { projectId: '900000000000000001' } });
-  });
-
-  it('refreshes the module cache', async () => {
-    const routes: Record<string, Stub> = { [PROJECT]: { body: LIGHT }, [AREAS]: { body: PAGE } };
-    const { gw } = gateway(routes);
-    expect((await gw.callTool('list_file_areas', { projectId: '900000000000000001' })).isError).toBe(true);
-    routes[PROJECT] = { body: PRO };
-    await gw.callTool('get_project', { projectId: '900000000000000001' });
-    expect((await gw.callTool('list_file_areas', { projectId: '900000000000000001' })).isError).toBeFalsy();
   });
 });
 
@@ -519,7 +510,9 @@ describe('includeProperties', () => {
     expect(calls(fetchImpl)).toEqual([
       'GET /5.0/projects/900000000000000001',
       'GET /6.1/projects/900000000000000001/file_areas/a/files?includeProperties=true',
+      'GET /5.0/projects/900000000000000001',
       'GET /6.1/projects/900000000000000001/file_areas/a/files',
+      'GET /5.0/projects/900000000000000001',
       'GET /3.0/projects/900000000000000001/version_sets/v/files?includeProperties=true',
     ]);
   });

@@ -246,7 +246,7 @@ export const FIXED_CORPUS: readonly string[] = [
   "Add a company to a project (scope=project) or the account-wide company catalog (scope=catalog), or update one (action=update, companyId). Updates overwrite the given fields; changing vatNumber unlinks project companies from the catalog. scope=catalog is account-wide and not limited by a project allowlist. Requires write access on this instance — confirm with the user first.",
   "Add a company to a project or the account catalog, or update one. Requires write access on this instance.",
   "Audit log is not writable on this instance; ",
-  "Based on the project modules, cached for up to 5 minutes; dalux_get_project refreshes them after a license change.",
+  "Based on the project modules Dalux reports for the project right now.",
   "Bearer",
   "Bounded by the server limits (DALUX_EXPORT_*); files that could not be included are listed under failures in index.json.",
   "CERT_HAS_EXPIRED",
