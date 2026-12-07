@@ -191,7 +191,7 @@ export const MAX_TREND_PERIODS = 26;
 const DEFAULT_TREND_PERIODS: Record<TrendUnit, number> = { week: 8, month: 6 };
 const DAY = 24 * 60 * 60 * 1000;
 
-/** The start (UTC) of the week (Monday) or month a time falls in. */
+/** The start of the week (Monday) or month a time falls in, read as wall time (UTC fields; local in a trend). */
 function periodStart(time: number, unit: TrendUnit): number {
   const d = new Date(time);
   if (unit === 'month') return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1);
@@ -219,10 +219,17 @@ const isoDay = (time: number) => new Date(time).toISOString().slice(0, 10);
 
 export interface TrendPeriod {
   period: string;
-  /** First day of the period (UTC). */
+  /** First day of the period, a local date in the trend's timeZone. */
   from: string;
-  /** First day after the period (UTC). */
+  /** First day after the period, a local date in the trend's timeZone. */
   until: string;
+}
+
+/** Said with a trend whose since is after now: the periods from today on have nothing in them yet. */
+export function futureTrendNote(bounds: { from?: number }, now = Date.now()): string | undefined {
+  return bounds.from !== undefined && bounds.from > now
+    ? 'since is after today: the trend starts in the future, so its periods hold nothing yet.'
+    : undefined;
 }
 
 /**
@@ -540,8 +547,9 @@ export async function taskOverview(client: DaluxClient, input: TaskOverviewInput
         ? `The project's users or companies have more than ${OVERVIEW_MAX_PAGES} pages: some companies may be missing.`
         : undefined,
       trend
-        ? 'trend counts every task that matches the filters other than state and period: opened by creation date, closed by when the task got its present closed status, openAtEnd open at the end of the period. Tasks without changes (state unknown) count only as opened. Periods are weeks (Monday) or months in timeZone (default UTC).'
+        ? 'trend counts every task that matches the filters other than state and period: opened by creation date, closed by when the task got its present closed status, openAtEnd open at the end of the period. openAtEnd is worked out from each task’s present status: a task that was closed and has been reopened counts as open in every period since it was created, and a closed task whose closing time is not known does not count in openAtEnd. Tasks without changes (state unknown) count only as opened. Periods are weeks (Monday) or months in timeZone (default UTC).'
         : undefined,
+      trend ? futureTrendNote(bounds) : undefined,
     ]
       .filter(Boolean)
       .join(' '),
@@ -715,6 +723,7 @@ export async function formOverview(client: DaluxClient, input: FormOverviewInput
       trend
         ? 'trend counts the forms created in each week (Monday) or month in timeZone (default UTC), by template, with the filters other than the period.'
         : undefined,
+      trend ? futureTrendNote(bounds) : undefined,
       complete ? undefined : `More than ${OVERVIEW_MAX_PAGES} pages: the counts cover the forms read so far.`,
       truncated ? 'Only the first rows are listed (limit); the counts cover every form.' : undefined,
     ]

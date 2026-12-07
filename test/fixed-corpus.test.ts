@@ -33,6 +33,14 @@ describe('key admission', () => {
     for (const key of colliding) expect(admitsKey(key), key).toBe(false);
   });
 
+  it('refuses a key that shares a piece with a field name of our answers, which is no string literal (0.8.1)', () => {
+    // Field names such as httpStatus stand in every error answer as JSON keys; the corpus holds them since 0.8.1.
+    for (const name of ['errorCode', 'retryAfter', 'truncated', 'httpStatus', 'openAtEnd']) {
+      expect(FIXED_CORPUS, name).toContain(name);
+      expect(admitsKey(`Zq7pX2vK9mWb${name}Hd3J`), name).toBe(false);
+    }
+  });
+
   it('never repeats a piece of a refused key in the refusal', () => {
     for (const key of [KEY_REFUSED, `xx${KEY_REFUSED.slice(4, 40)}yy`, '‹redacted›-Zq7pX2vK9mWb', 'short-key']) {
       const text = keyRefusedText(key);

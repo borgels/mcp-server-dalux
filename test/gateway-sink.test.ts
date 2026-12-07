@@ -76,6 +76,10 @@ describe('the sink check', () => {
       'qz7":"staV8k2mP9',
       'x"ok":y-0123456789',
       'URI malformedQz7pX2vK9mWb\uD800',
+      // Pieces of field names in error answers ("httpStatus", "errorCode"), built of parts. The field names are in the
+      // corpus since 0.8.1, so such a key is refused (test/fixed-corpus.test.ts fails without them).
+      ['Zq7pX2vK9mW', 'httpSt', 'atusHd3J'].join(''),
+      ['Zq7pX2vK9mWb', 'error', 'CodeHd3J'].join(''),
     ]) {
       const { refused, outputs: seen } = await outputs(apiKey);
       if (refused !== undefined) expect(refused, apiKey).toMatch(/key was refused/);
