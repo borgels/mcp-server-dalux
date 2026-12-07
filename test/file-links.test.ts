@@ -162,23 +162,42 @@ describe('openFile', () => {
     expect(Buffer.from(bytes).toString()).toBe('first second');
   });
 
-  it('stops on any 6-character piece of the key, also split across chunks, before any of it is passed on', async () => {
+  it('stops on the whole key, also split across chunks at any point, before any of it is passed on', async () => {
     const enc = (text: string) => new TextEncoder().encode(text);
-    const half = KEY.length >> 1;
-    const cases: Array<{ name: string; chunks: Uint8Array[]; piece: string }> = [
-      { name: 'six characters', chunks: [enc(`start ${KEY.slice(3, 9)} end`)], piece: KEY.slice(3, 9) },
-      { name: 'halves apart', chunks: [enc(`${KEY.slice(0, half)}\n${KEY.slice(half)}`)], piece: KEY.slice(0, 6) },
-      { name: 'piece split 3+3', chunks: [enc(`${'b'.repeat(50)}${KEY.slice(5, 8)}`), enc(`${KEY.slice(8, 11)}${'c'.repeat(50)}`)], piece: KEY.slice(5, 8) },
-      { name: 'piece split 5+1', chunks: [enc(`${'d'.repeat(50)}${KEY.slice(10, 15)}`), enc(`${KEY.slice(15, 16)}tail`)], piece: KEY.slice(10, 15) },
+    const cases: Array<{ name: string; chunks: Uint8Array[] }> = [
+      { name: 'whole', chunks: [enc(`start ${KEY} end`)] },
+      ...[1, 3, KEY.length >> 1, KEY.length - 1].map(at => ({
+        name: `split at ${at}`,
+        chunks: [enc(`${'b'.repeat(50)}${KEY.slice(0, at)}`), enc(`${KEY.slice(at)}${'c'.repeat(50)}`)],
+      })),
+      { name: 'one byte a chunk', chunks: [...`xx${KEY}yy`].map(enc) },
     ];
-    for (const { name, chunks, piece } of cases) {
+    for (const { name, chunks } of cases) {
       const fetchImpl = standIn({ body: () => chunked(chunks) });
       const gw = createDaluxGateway({ apiKey: KEY, baseUrl: BASE, fetchImpl: fetchImpl as unknown as typeof fetch, policy: {} });
       const opened = await gw.openFile(request);
       if (!opened.ok) throw new Error(`${name}: not opened`);
       const { bytes, error } = await readAll(opened.body);
       expect(error, name).toBe(STREAM_KEY_REFUSED);
-      expect(Buffer.from(bytes).toString('latin1'), name).not.toContain(piece);
+      expect(Buffer.from(bytes).toString('latin1'), name).not.toContain(KEY.slice(0, 6));
+    }
+  });
+
+  it('passes on a file that holds only a piece of the key unchanged, also over a chunk boundary', async () => {
+    // The file's own data: a text that only shares some characters with the key is passed on as it came.
+    const enc = (text: string) => new TextEncoder().encode(text);
+    for (const piece of [KEY.slice(3, 9), KEY.slice(2, 14), KEY.slice(0, -1), KEY.slice(1)]) {
+      const text = `${'b'.repeat(40)} ${piece} ${'c'.repeat(40)}`;
+      const at = 41 + (piece.length >> 1);
+      for (const chunks of [[enc(text)], [enc(text.slice(0, at)), enc(text.slice(at))], [...text].map(enc)]) {
+        const fetchImpl = standIn({ body: () => chunked(chunks) });
+        const gw = createDaluxGateway({ apiKey: KEY, baseUrl: BASE, fetchImpl: fetchImpl as unknown as typeof fetch, policy: {} });
+        const opened = await gw.openFile(request);
+        if (!opened.ok) throw new Error('not opened');
+        const { bytes, error } = await readAll(opened.body);
+        expect(error, piece).toBeUndefined();
+        expect(Buffer.from(bytes).toString(), piece).toBe(text);
+      }
     }
   });
 
@@ -382,26 +401,34 @@ describe('nothing of the key leaves by the link path', () => {
     await opened.body.cancel();
   });
 
-  it('stops on a piece of the key in its URL-encoded and JSON-escaped forms', async () => {
-    const ODD = 'Rk7/Tq+Zp"Lm\Vx9Hj3Ns4Wd';
-    const urlPiece = encodeURIComponent(ODD).slice(2, 8);
-    const jsonPiece = JSON.stringify(ODD).slice(1, -1).slice(8, 14);
-    expect(ODD).not.toContain(urlPiece);
-    expect(ODD).not.toContain(jsonPiece);
-    for (const piece of [urlPiece, jsonPiece]) {
+  it('stops on the whole key in its URL-encoded and JSON-escaped forms, split across chunks', async () => {
+    const ODD = 'Rk7/Tq+Zp"Lm\\Vx9Hj3Ns4Wd';
+    const urlForm = encodeURIComponent(ODD);
+    const jsonForm = JSON.stringify(ODD).slice(1, -1);
+    expect(ODD).not.toContain(urlForm);
+    expect(ODD).not.toContain(jsonForm);
+    const streamed = async (first: string, second: string) => {
       const fetchImpl = vi.fn(async (url: string | URL, init?: RequestInit) => {
         const href = String(url);
         if (href.includes('/revisions/')) {
-          return new Response(chunked([new TextEncoder().encode(`aaa${piece.slice(0, 3)}`), new TextEncoder().encode(`${piece.slice(3)}bbb`)]), { status: 200 });
+          return new Response(chunked([new TextEncoder().encode(first), new TextEncoder().encode(second)]), { status: 200 });
         }
         return standIn()(url, init);
       });
       const gw = createDaluxGateway({ apiKey: ODD, baseUrl: BASE, fetchImpl: fetchImpl as unknown as typeof fetch, policy: {} });
       const opened = await gw.openFile(request);
       if (!opened.ok) throw new Error('not opened');
-      const { bytes, error } = await readAll(opened.body);
-      expect(error, piece).toBe(STREAM_KEY_REFUSED);
-      expect(Buffer.from(bytes).toString('latin1'), piece).not.toContain(piece.slice(0, 3));
+      return readAll(opened.body);
+    };
+    for (const form of [urlForm, jsonForm]) {
+      const { bytes, error } = await streamed(`aaa${form.slice(0, 5)}`, `${form.slice(5)}bbb`);
+      expect(error, form).toBe(STREAM_KEY_REFUSED);
+      expect(Buffer.from(bytes).toString('latin1'), form).not.toContain(form.slice(0, 5));
+      // A piece of the same form is the file's data: passed on as it came.
+      const piece = form.slice(2, 14);
+      const passed = await streamed(`aaa${piece.slice(0, 3)}`, `${piece.slice(3)}bbb`);
+      expect(passed.error, piece).toBeUndefined();
+      expect(Buffer.from(passed.bytes).toString('latin1'), piece).toBe(`aaa${piece}bbb`);
     }
   });
 });
@@ -487,17 +514,23 @@ describe('the headers given with a stream', () => {
     return opened;
   }
 
-  it('gives a fixed type when Content-Type holds a piece of the key', async () => {
-    for (const piece of [KEY.slice(0, 6), encodeURIComponent(KEY).slice(4, 10)]) {
+  it('gives a fixed type when Content-Type holds the whole key, and passes on one with only a piece', async () => {
+    for (const form of [KEY, encodeURIComponent(KEY)]) {
+      const opened = await openWith(KEY, { 'content-type': `application/pdf; name=${form}` });
+      expect(opened.contentType, form).toBe('application/octet-stream');
+    }
+    for (const piece of [KEY.slice(0, 6), KEY.slice(0, -1)]) {
       const opened = await openWith(KEY, { 'content-type': `application/pdf; name=${piece}` });
-      expect(opened.contentType, piece).toBe('application/octet-stream');
+      expect(opened.contentType, piece).toBe(`application/pdf; name=${piece}`);
     }
   });
 
-  it('leaves out a size whose digits hold a piece of the key', async () => {
-    const DIGIT_KEY = `digitkey-938412-${'q'.repeat(12)}`;
-    const opened = await openWith(DIGIT_KEY, { 'content-length': '93841276' });
+  it('leaves out a size whose digits hold the whole key, and keeps one that only shares a piece with it', async () => {
+    const DIGIT_KEY = '9384127650123456';
+    const opened = await openWith(DIGIT_KEY, { 'content-length': DIGIT_KEY });
     expect(opened.sizeBytes).toBeUndefined();
+    const piece = await openWith(DIGIT_KEY, { 'content-length': '93841276' });
+    expect(piece.sizeBytes).toBe(93841276);
     const plain = await openWith(KEY, { 'content-length': '3' });
     expect(plain.sizeBytes).toBe(3);
   });

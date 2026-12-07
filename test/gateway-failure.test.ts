@@ -141,14 +141,22 @@ describe('gateway error results', () => {
     expect(JSON.stringify(result)).not.toContain('jane@example.com');
   });
 
-  it('drop a request id that holds a piece of the key', async () => {
-    // The key's own hex-looking piece as the id: redaction changes it, and the changed value is no id.
-    const fetchImpl = (async () =>
-      new Response('{}', { status: 500, headers: { 'x-request-id': 'deadbeef00112233' } })) as typeof fetch;
-    const result = await gatewayWith(fetchImpl, 'deadbeef00112233-key-0').callTool(TOOL, INPUT);
+  it('drop a request id that holds the key', async () => {
+    // The key itself, in the form of an id: redaction changes it, and the changed value is no id.
+    const apiKey = 'deadbeef00112233aabbccdd';
+    const fetchImpl = (async () => new Response('{}', { status: 500, headers: { 'x-request-id': apiKey } })) as typeof fetch;
+    const result = await gatewayWith(fetchImpl, apiKey).callTool(TOOL, INPUT);
     expect(result.isError).toBe(true);
     expect(result.failure).toEqual({ httpStatus: 500 });
-    expect(JSON.stringify(result)).not.toContain('deadbeef0011');
+    expect(JSON.stringify(result)).not.toContain(apiKey);
+  });
+
+  it('keep a request id that only shares a piece with the key', async () => {
+    const fetchImpl = (async () =>
+      new Response('{}', { status: 500, headers: { 'x-request-id': 'deadbeef00112233' } })) as typeof fetch;
+    const result = await gatewayWith(fetchImpl, 'deadbeef00112233aabbccdd').callTool(TOOL, INPUT);
+    expect(result.isError).toBe(true);
+    expect(result.failure).toEqual({ httpStatus: 500, requestId: 'deadbeef00112233' });
   });
 
   it('have no metadata when the cause is not the upstream API', async () => {

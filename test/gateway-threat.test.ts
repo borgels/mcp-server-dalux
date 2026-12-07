@@ -83,15 +83,16 @@ function gateway(value: string, records: unknown[] = []) {
 }
 
 describe('the threat model, through callTool', () => {
-  it('redacts a numeric key and its pieces in numbers, and the result stays valid JSON', async () => {
+  it('redacts a numeric key in numbers (a piece of it only in records), and the result stays valid JSON', async () => {
     const NUMERIC = '1234567890123456';
     const records: unknown[] = [];
     const result = await gateway(NUMERIC, records).callTool('get_task', { projectId: PROJECT, taskId: 'numbers' });
     expect(result.isError, JSON.stringify(result.content)).toBeUndefined();
-    expect(result.structuredContent).toMatchObject({ data: { echo: '‹redacted›', nested: { n: ['‹redacted›', '‹redacted›'] }, ok: true, count: 3 } });
+    // The number that is only a piece of the key is passed on as it came.
+    expect(result.structuredContent).toMatchObject({ data: { echo: '‹redacted›', nested: { n: [234567, '‹redacted›'] }, ok: true, count: 3 } });
     const serialised = JSON.stringify(result);
     expect(JSON.parse(serialised)).toEqual(result);
-    expect(serialised).not.toMatch(/234567|12345678/);
+    expect(serialised).not.toContain(NUMERIC);
     expect(JSON.stringify(records)).not.toMatch(/234567|12345678/);
   });
 
@@ -110,20 +111,25 @@ describe('the threat model, through callTool', () => {
     }
   });
 
-  it('refuses a download whose bytes hold the key or a piece of it, before base64 encoding', async () => {
+  it('refuses a download whose bytes hold the whole key, before base64 encoding; one with only a piece is returned', async () => {
     const records: unknown[] = [];
     const gw = gateway(LEAKY, records);
-    const results = [];
-    for (const fileId of ['f1', 'f2']) {
-      const result = await gw.callTool('download_file', { projectId: PROJECT, fileAreaId: 'a1', fileId, fileRevisionId: 'r1' });
-      expect(result.isError).toBe(true);
-      expect(result.content[0]?.text).toContain(DOWNLOAD_REFUSED);
-      results.push(result);
-    }
+    const refused = await gw.callTool('download_file', { projectId: PROJECT, fileAreaId: 'a1', fileId: 'f1', fileRevisionId: 'r1' });
+    expect(refused.isError).toBe(true);
+    expect(refused.content[0]?.text).toContain(DOWNLOAD_REFUSED);
+    // A file that only shares some bytes with the key is the file's data: returned as it came.
+    const piece = await gw.callTool('download_file', { projectId: PROJECT, fileAreaId: 'a1', fileId: 'f2', fileRevisionId: 'r1' });
+    expect(piece.isError).toBeUndefined();
+    const expected = Buffer.concat([
+      Buffer.from([0, 1, 2, 255]),
+      Buffer.from(`piece ${LEAKY.slice(3, 3 + FRAGMENT_LENGTH)} only`, 'latin1'),
+      Buffer.from([0, 9]),
+    ]).toString('base64');
+    expect(piece.structuredContent).toMatchObject({ encoding: 'base64', content: expected });
     const plain = await gw.callTool('download_file', { projectId: PROJECT, fileAreaId: 'a1', fileId: 'f3', fileRevisionId: 'r1' });
     expect(plain.isError).toBeUndefined();
-    const text = JSON.stringify([...results, records]);
-    for (const piece of pieces(LEAKY)) expect(text).not.toContain(piece);
+    const text = JSON.stringify([refused, records]);
+    for (const part of pieces(LEAKY)) expect(text).not.toContain(part);
     // Nor in any base64 form of the key's bytes.
     expect(text).not.toContain(Buffer.from(LEAKY, 'latin1').toString('base64').slice(0, 12));
   });
