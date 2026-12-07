@@ -54,6 +54,7 @@
   "homepage": "https://github.com/borgels/mcp-server-dalux#readme",
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
+    "undici": "^7.30.5",
     "zod": "^4.6.7"
   },
   "overrides": {

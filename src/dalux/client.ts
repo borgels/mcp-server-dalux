@@ -1,5 +1,6 @@
 import { lookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
+import { Agent, fetch as undiciFetch } from 'undici';
 import { DaluxHttpError, describeUrl, nestedFailuresAsStatus, parseRetryAfterMs, requestIdFrom, SecretRedactor, UpstreamRedirectError } from '../errors.js';
 import { USER_AGENT } from '../version.js';
 import { sealedError } from '../key-admission.js';
@@ -128,6 +129,7 @@ export class DaluxClient {
   private readonly semaphore: Semaphore;
   private readonly sleep: (ms: number) => Promise<void>;
   private readonly resolveHost: (hostname: string) => Promise<readonly string[]>;
+  private readonly hopFetch: typeof fetch;
 
   constructor(options: DaluxClientOptions = {}) {
     const credentialEnv = options.credentialEnv ?? process.env;
@@ -142,6 +144,9 @@ export class DaluxClient {
       options.allowLoopbackBaseUrl ?? true,
     );
     this.resolveHost = options.resolveHost ?? systemResolveHost;
+    // A redirect hop off the API origin goes through undici's own fetch, so the pinned dispatcher is of the same
+    // undici as the fetch that uses it. A host's own fetchImpl gets the dispatcher in its init.
+    this.hopFetch = options.fetchImpl ?? (undiciFetch as unknown as typeof fetch);
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.timeoutMs = intOption('timeoutMs', options.timeoutMs, 'DALUX_TIMEOUT_MS', 30_000, 1, MAX_TIMER_MS);
     this.maxDownloadBytes = intOption(
@@ -362,14 +367,23 @@ export class DaluxClient {
           ? headers
           : { Accept: headers.Accept ?? '*/*', 'User-Agent': USER_AGENT };
         responseUrl = target.toString();
+        // Off the API origin, the connection is pinned to an address checked at connect time: the name is looked up
+        // again there, every address must be public, and the connection uses that same answer. A name that resolved
+        // to a public address above and to a private one now (DNS rebinding) is refused, never connected to.
+        const pinned = !sameOrigin && !isLocalHost(base.hostname) && isIP(bareHost(target.hostname)) === 0;
+        const dispatcher = pinned ? pinnedAgent(this.resolveHost) : undefined;
         try {
-          response = await this.fetchImpl(responseUrl, {
+          response = await this.hopFetch(responseUrl, {
             method: 'GET',
             headers: hopHeaders,
             redirect: 'manual',
             signal,
-          });
+            ...(dispatcher ? { dispatcher } : {}),
+          } as RequestInit);
         } catch (error) {
+          if (hasCause(error, PrivateAddressError)) {
+            throw refusedRedirect('Refusing to follow a download redirect to a local or private address.', response);
+          }
           throw this.transportError('GET', url, error);
         }
         if (isRedirect(response.status)) {
@@ -1079,6 +1093,51 @@ function bareHost(hostname: string): string {
   return hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
 }
 
+/** A connect-time lookup that found a local or private address. */
+export class PrivateAddressError extends Error {
+  readonly code = 'EPRIVATEADDRESS';
+  constructor() {
+    super('The host name resolves to a local or private address.');
+    this.name = 'PrivateAddressError';
+  }
+}
+
+function hasCause(error: unknown, type: new (...args: never[]) => Error): boolean {
+  for (let depth = 0; depth < 6 && error instanceof Error; depth += 1) {
+    if (error instanceof type) return true;
+    error = (error as Error).cause;
+  }
+  return false;
+}
+
+type LookupCallback = (error: Error | null, address: string | Array<{ address: string; family: number }>, family?: number) => void;
+
+/**
+ * The lookup a pinned connection uses (net.connect's `lookup`): the name is resolved once, every address must be
+ * public, and the connection is made to that answer only.
+ */
+export function pinnedLookup(resolveHost: (hostname: string) => Promise<readonly string[]>) {
+  return (hostname: string, options: { all?: boolean } | number | undefined, callback: LookupCallback): void => {
+    resolveHost(bareHost(hostname)).then(
+      addresses => {
+        if (addresses.length === 0 || addresses.some(address => isIP(address) === 0 || isPrivateHost(address))) {
+          callback(new PrivateAddressError(), '', 0);
+          return;
+        }
+        const entries = addresses.map(address => ({ address, family: isIP(address) }));
+        if (typeof options === 'object' && options?.all) callback(null, entries);
+        else callback(null, entries[0]!.address, entries[0]!.family);
+      },
+      error => callback(error instanceof Error ? error : new Error('lookup failed'), '', 0),
+    );
+  };
+}
+
+/** A dispatcher for one hop whose every connection goes through pinnedLookup. */
+function pinnedAgent(resolveHost: (hostname: string) => Promise<readonly string[]>): Agent {
+  return new Agent({ connect: { lookup: pinnedLookup(resolveHost) as never }, keepAliveTimeout: 1_000, connections: 1 });
+}
+
 /** Every address of a host name, from the system resolver. */
 async function systemResolveHost(hostname: string): Promise<readonly string[]> {
   const found = await lookup(hostname, { all: true, verbatim: true });
@@ -1087,11 +1146,19 @@ async function systemResolveHost(hostname: string): Promise<readonly string[]> {
 
 /** Loopback, private, link-local or otherwise non-public host literals. */
 export function isPrivateHost(hostname: string): boolean {
-  const host = bareHost(hostname);
+  let host = bareHost(hostname);
   if (host === 'localhost' || host.endsWith('.localhost')) {
     return true;
   }
   const version = isIP(host);
+  if (version === 6) {
+    // The short form (0:0:0:0:0:ffff:a00:1 is ::ffff:a00:1), so every pattern below sees one spelling.
+    try {
+      host = new URL(`http://[${host}]/`).hostname.replace(/^\[|\]$/g, '');
+    } catch {
+      return true;
+    }
+  }
   if (version === 4) {
     return isPrivateIPv4(host);
   }
@@ -1105,6 +1172,9 @@ export function isPrivateHost(hostname: string): boolean {
       host === '::1' ||
       /^f[cd][0-9a-f]{0,2}:/.test(host) ||
       /^fe[89ab][0-9a-f]?:/.test(host) ||
+      // Site-local (fec0::/10, deprecated but still routed inside some networks) and Teredo (2001:0::/32).
+      /^fe[c-f][0-9a-f]?:/.test(host) ||
+      /^2001:(0:|:)/.test(host) ||
       /^::ffff:/.test(host) ||
       // IPv4-compatible (::a.b.c.d), NAT64 (64:ff9b::/96 and 64:ff9b:1::/48) and 6to4 (2002::/16) carry an IPv4
       // address that may be private; documentation (2001:db8::/32) and discard (100::/64) are never a file host.
