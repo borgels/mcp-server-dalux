@@ -1333,7 +1333,7 @@ describe('round 8 and 11: local paths and the finished archive', () => {
       return { delivery: 'host' as const, url: 'https://files.example.test/x' };
     });
     delete process.env.DALUX_EXPORT_DELIVERY;
-    const { gw } = gatewayFor(fixture(), { apiKey: 'Zq7pX2-.csvPK-Wb4TnR', exportDelivery: hook });
+    const { gw } = gatewayFor(fixture(), { apiKey: 'Zq7pX2-.csvPK-Wb4TnR', exportDelivery: hook }); // gitleaks:allow
     const result = await gw.callTool('export_quality_plans', { projectId: PROJECT });
     expect(result.isError, texts(result)).toBeFalsy();
     expect(hook).toHaveBeenCalledTimes(1);
