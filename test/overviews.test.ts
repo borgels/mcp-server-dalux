@@ -65,6 +65,37 @@ describe('task overview', () => {
     expect((await taskOverview(c, { projectId: P, state: 'any', workpackageId: 'wp1' })).tasks.map(r => r.taskId)).toEqual(['t1', 't2']);
   });
 
+  it('filters on a period of the last change or the creation date, and lists closed tasks newest first', async () => {
+    const changes = TASKS[`${BASE}/2.3/projects/${P}/tasks/changes`]!.body as { items: unknown[] };
+    const routes = {
+      ...TASKS,
+      [`${BASE}/2.3/projects/${P}/tasks/changes`]: {
+        body: { ...changes, items: [...changes.items, { taskId: 't3', timestamp: '2026-10-09T08:00:00Z', action: 'approve', fields: { status: 'Approved closed' } }] },
+      },
+    };
+    const c = client(routes);
+    const closed = await taskOverview(c, { projectId: P, state: 'closed' });
+    expect(closed.tasks.map(r => r.taskId)).toEqual(['t3', 't2']);
+    // Closed in the week of 5 October (until is exclusive).
+    expect((await taskOverview(c, { projectId: P, state: 'closed', since: '2026-10-05', until: '2026-10-09' })).tasks.map(r => r.taskId)).toEqual(['t2']);
+    // Created in the period, whatever happened since.
+    expect((await taskOverview(c, { projectId: P, state: 'any', periodOf: 'created', since: '2026-10-03', until: '2026-10-04' })).tasks.map(r => r.taskId)).toEqual(['t3']);
+    await expect(taskOverview(c, { projectId: P, since: '2026-10-09', until: '2026-10-01' })).rejects.toThrow('until must be after since');
+  });
+
+  it('says when the change feed was stopped before its end', async () => {
+    const changes = TASKS[`${BASE}/2.3/projects/${P}/tasks/changes`]!.body as { items: unknown[] };
+    const routes = {
+      ...TASKS,
+      [`${BASE}/2.3/projects/${P}/tasks/changes`]: {
+        body: { items: changes.items, links: [{ rel: 'self', href: `${BASE}/2.3/projects/${P}/tasks/changes?p=1` }, { rel: 'nextPage', href: `${BASE}/2.3/projects/${P}/tasks/changes?p=2` }] },
+      },
+    };
+    const result = await taskOverview(client(routes), { projectId: P });
+    expect(result.complete).toBe(false);
+    expect(result.note).toContain('latest changes were not read');
+  });
+
   it('sends the type filter to Dalux and lists at most limit rows while counting all', async () => {
     const fetchImpl = stubFetch(TASKS);
     const c = new DaluxClient({ apiKey: 'k', fetchImpl: fetchImpl as unknown as typeof fetch });
@@ -156,6 +187,8 @@ describe('form overview', () => {
   it('filters on date, template, status and creator', async () => {
     const c = client(FORMS);
     expect((await formOverview(c, { projectId: P, since: '2026-11-01' })).forms.map(f => f.formId)).toEqual(['f3', 'f1']);
+    expect((await formOverview(c, { projectId: P, since: '2026-11-01', until: '2026-11-10' })).forms.map(f => f.formId)).toEqual(['f1']);
+    expect((await formOverview(c, { projectId: P, until: '2026-11-01' })).forms.map(f => f.formId)).toEqual(['f2']);
     expect((await formOverview(c, { projectId: P, template: 'apv', status: 'OPEN' })).forms.map(f => f.formId)).toEqual(['f1']);
     expect((await formOverview(c, { projectId: P, createdByUserId: 'u2' })).forms.map(f => f.formId)).toEqual(['f2']);
   });

@@ -93,7 +93,34 @@ export interface TaskOverviewInput {
   responsibleUserId?: string;
   createdByUserId?: string;
   workpackageId?: string;
+  /** Only tasks whose `periodOf` date is at or after this time (ISO 8601). */
+  since?: string;
+  /** Only tasks whose `periodOf` date is before this time (ISO 8601; a date means the start of that day, UTC). */
+  until?: string;
+  /** Which date since/until look at: the last change (default) or when the task was created. */
+  periodOf?: 'lastChange' | 'created';
   limit?: number;
+}
+
+/** A period's bounds as times; a malformed bound is refused. */
+export function periodBounds(since: string | undefined, until: string | undefined): { from?: number; to?: number } {
+  const parse = (value: string | undefined, name: string) => {
+    if (value === undefined) return undefined;
+    const time = Date.parse(value);
+    if (Number.isNaN(time)) throw new Error(`${name} must be a date (YYYY-MM-DD) or an ISO date-time.`);
+    return time;
+  };
+  const from = parse(since, 'since');
+  const to = parse(until, 'until');
+  if (from !== undefined && to !== undefined && to <= from) throw new Error('until must be after since.');
+  return { ...(from === undefined ? {} : { from }), ...(to === undefined ? {} : { to }) };
+}
+
+function inPeriod(date: string | null, bounds: { from?: number; to?: number }): boolean {
+  if (bounds.from === undefined && bounds.to === undefined) return true;
+  const time = date === null ? Number.NaN : Date.parse(date);
+  if (Number.isNaN(time)) return false;
+  return (bounds.from === undefined || time >= bounds.from) && (bounds.to === undefined || time < bounds.to);
 }
 
 export interface TaskOverviewRow {
@@ -182,6 +209,7 @@ function taskRow(task: Json, fields: TaskFields | undefined): TaskOverviewRow {
 }
 
 export async function taskOverview(client: DaluxClient, input: TaskOverviewInput) {
+  const bounds = periodBounds(input.since, input.until);
   const project = encodePathParam(input.projectId, 'projectId');
   const tasksPage = await fetchPages(client, `/5.2/projects/${project}/tasks`, {
     maxPages: OVERVIEW_MAX_PAGES,
@@ -207,7 +235,8 @@ export async function taskOverview(client: DaluxClient, input: TaskOverviewInput
       (input.usage === undefined || row.usage?.toLowerCase() === input.usage.toLowerCase()) &&
       (input.responsibleUserId === undefined || row.responsibleUserId === input.responsibleUserId) &&
       (input.createdByUserId === undefined || row.createdByUserId === input.createdByUserId) &&
-      (input.workpackageId === undefined || row.workpackageId === input.workpackageId),
+      (input.workpackageId === undefined || row.workpackageId === input.workpackageId) &&
+      inPeriod(input.periodOf === 'created' ? row.created : (row.lastChange ?? row.created), bounds),
   );
 
   const byState = new Map<string, number>();
@@ -223,16 +252,19 @@ export async function taskOverview(client: DaluxClient, input: TaskOverviewInput
     if (row.state === 'open') bump(byResponsible, row.responsibleUserId ?? '(none)');
   }
 
-  // Open first, oldest change first: what has waited longest comes on top.
+  // Open first with the oldest change on top (what has waited longest); closed last with the newest on top (what
+  // was just finished).
   const order = { open: 0, unknown: 1, closed: 2 } as const;
+  const when = (row: TaskOverviewRow) => row.lastChange ?? row.created ?? '';
   wanted.sort(
     (a, b) =>
       order[a.state] - order[b.state] ||
-      (a.lastChange ?? a.created ?? '').localeCompare(b.lastChange ?? b.created ?? '') ||
+      (a.state === 'closed' ? when(b).localeCompare(when(a)) : when(a).localeCompare(when(b))) ||
       a.taskId.localeCompare(b.taskId),
   );
   const { rows, truncated } = limitRows(wanted, input.limit);
-  const complete = readToEnd(tasksPage) && readToEnd(changesPage);
+  const changesComplete = readToEnd(changesPage);
+  const complete = readToEnd(tasksPage) && changesComplete;
   return {
     projectId: input.projectId,
     complete,
@@ -251,7 +283,10 @@ export async function taskOverview(client: DaluxClient, input: TaskOverviewInput
     note: [
       'Status, responsible user and assigned role come from the Dalux change feed; a task without changes has state unknown.',
       'User ids are the project users of dalux_list_project_users.',
-      complete ? undefined : `More than ${OVERVIEW_MAX_PAGES} pages: the counts cover the tasks read so far.`,
+      readToEnd(tasksPage) ? undefined : `The task list has more than ${OVERVIEW_MAX_PAGES} pages: the counts cover the tasks read so far.`,
+      changesComplete
+        ? undefined
+        : `The change feed has more than ${OVERVIEW_MAX_PAGES} pages and is read from its start, so the latest changes were not read: status, responsible user and last change can be out of date. Use dalux_get_task_changes with its nextPage to read on.`,
       truncated ? 'Only the first rows are listed (limit); the counts cover every task.' : undefined,
     ]
       .filter(Boolean)
@@ -342,6 +377,8 @@ export interface FormOverviewInput {
   projectId: string;
   /** Only forms created at or after this time (ISO 8601). */
   since?: string;
+  /** Only forms created before this time (ISO 8601; a date means the start of that day, UTC). */
+  until?: string;
   template?: string;
   status?: string;
   createdByUserId?: string;
@@ -352,10 +389,7 @@ export interface FormOverviewInput {
 export async function formOverview(client: DaluxClient, input: FormOverviewInput) {
   const project = encodePathParam(input.projectId, 'projectId');
   const page = await fetchPages(client, `/2.2/projects/${project}/forms`, { maxPages: OVERVIEW_MAX_PAGES });
-  const since = input.since === undefined ? undefined : Date.parse(input.since);
-  if (since !== undefined && Number.isNaN(since)) {
-    throw new Error('since must be a date (YYYY-MM-DD) or an ISO date-time.');
-  }
+  const bounds = periodBounds(input.since, input.until);
   const forms = latestById(page.items, 'formId')
     .filter(form => form.deleted !== true)
     .map(form => ({
@@ -371,7 +405,7 @@ export async function formOverview(client: DaluxClient, input: FormOverviewInput
     }))
     .filter(
       form =>
-        (since === undefined || (form.created !== null && Date.parse(form.created) >= since)) &&
+        inPeriod(form.created, bounds) &&
         (input.template === undefined || form.template?.toLowerCase() === input.template.trim().toLowerCase()) &&
         (input.status === undefined || form.status?.toLowerCase() === input.status.trim().toLowerCase()) &&
         (input.createdByUserId === undefined || form.createdByUserId === input.createdByUserId) &&

@@ -401,6 +401,41 @@ describe('redirects', () => {
     }
   });
 
+  it('pins the hop to the address checked at connect time (a second lookup that turns private is refused)', async () => {
+    const { fetch: undiciFetch } = await import('undici');
+    const answers = [['93.184.215.14'], ['127.0.0.1']];
+    const resolveHost = vi.fn(async () => answers.shift() ?? ['127.0.0.1']);
+    let hopInit: RequestInit | undefined;
+    const fetchImpl = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      if (url.startsWith('https://field.dalux.com/')) {
+        return new Response(null, { status: 302, headers: { location: 'https://files.dalux.com/blob/1' } });
+      }
+      hopInit = init;
+      // The real fetch with the dispatcher the client gave: its connect-time lookup decides where it goes.
+      return (await undiciFetch(url, init as never)) as unknown as Response;
+    }) as unknown as typeof fetch;
+    const client = makeClient(fetchImpl, { resolveHost, maxAttempts: 1 });
+    await expect(client.getBinary('/2.0/x/content', 100)).rejects.toThrow('local or private');
+    expect(resolveHost).toHaveBeenCalledTimes(2);
+    expect((hopInit as { dispatcher?: unknown } | undefined)?.dispatcher).toBeDefined();
+  });
+
+  it('gives a pinned connection only public addresses, the answer it checked', async () => {
+    const { pinnedLookup } = await import('../src/dalux/client.js');
+    const lookup = (addresses: string[]) =>
+      new Promise<{ error: Error | null; value: unknown }>(resolve =>
+        pinnedLookup(async () => addresses)('files.dalux.com', { all: true }, (error, value) => resolve({ error, value })),
+      );
+    expect(await lookup(['93.184.215.14', '2606:2800:21f:cb07::1'])).toEqual({
+      error: null,
+      value: [{ address: '93.184.215.14', family: 4 }, { address: '2606:2800:21f:cb07::1', family: 6 }],
+    });
+    for (const addresses of [['10.0.0.1'], ['93.184.215.14', '::1'], [], ['fec0::1'], ['2001:0:4136:e378::1'], ['0:0:0:0:0:ffff:a00:1']]) {
+      expect((await lookup(addresses)).error?.name, addresses.join(',')).toBe('PrivateAddressError');
+    }
+  });
+
   it('refuses a cross-origin download redirect whose host name cannot be resolved', async () => {
     const resolveHost = vi.fn(async () => {
       throw Object.assign(new Error('getaddrinfo ENOTFOUND'), { code: 'ENOTFOUND' });

@@ -10,15 +10,19 @@
   in the change feed (`/2.3/.../tasks/changes`), not on the task, so the tool
   reads the task list and the feed and keeps the latest value per task.
   Filters: `state` (default `open`), `usage`, `typeId` (sent to Dalux),
-  `responsibleUserId`, `createdByUserId`, `workpackageId`. Open tasks first,
-  longest waiting on top; `limit` rows (default 100, max 500), the counts
-  always cover every task read.
+  `responsibleUserId`, `createdByUserId`, `workpackageId`, and a period
+  (`since`/`until` on the last change or, with `periodOf: created`, the
+  creation date; `until` is exclusive). Open tasks first, longest waiting on
+  top; closed tasks last, newest on top; `limit` rows (default 100, max 500),
+  the counts always cover every task read. The note says when the change
+  feed has more than 25 pages: it is read from its start, so the latest
+  changes are then missing and a status can be out of date.
 - New read tool `dalux_quality_overview`: per inspection and test plan its
   work package, number of control points, Dalux's planned, ongoing and
   completed counts summed over the control points, and its registrations by
   status, with totals.
 - New read tool `dalux_form_overview`: forms and checklists counted by status
-  and by template, newest first, with filters for `since`, `template`,
+  and by template, newest first, with filters for `since`, `until`, `template`,
   `status`, `createdByUserId` and `workpackageId`.
 - All three answer in a fixed form (`counts`, rows, `complete`, `truncated`,
   `note`), read at most 25 pages per list and keep nothing between calls.
@@ -28,9 +32,13 @@
   every address its host name resolves to is public (new client option
   `resolveHost`, default the system resolver). A name that cannot be resolved
   is refused. A redirect that carries the API key is refused before its host
-  name is looked up. More non-public ranges are refused (IPv4-compatible,
-  NAT64 and 6to4 IPv6 addresses, 192.0.0.0/24, the documentation ranges and
-  198.18.0.0/15).
+  name is looked up. The connection of that hop is pinned: it goes through an
+  undici `Agent` whose connect-time lookup checks every address again and
+  connects only to the answer it checked, so a name that turns private
+  between the check and the connection is refused (new dependency `undici`).
+  More non-public ranges are refused (IPv4-compatible, NAT64, 6to4, Teredo and
+  site-local IPv6 addresses, 192.0.0.0/24, the documentation ranges and
+  198.18.0.0/15), and IPv6 addresses are compared in their short form.
 - Loopback base URL: an embedded instance under a host's policy refuses a
   loopback `baseUrl` (a local mock) unless the host passes
   `allowLoopbackBaseUrl: true` or `allowCustomBaseUrl: true`. The standalone
