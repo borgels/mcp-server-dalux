@@ -308,8 +308,14 @@ function buildDaluxGateway(options: DaluxGatewayOptions, apiKey: string) {
     apiKey,
     baseUrl,
     credentialEnv: {},
-    // Under a host's policy nothing is read from the environment, this switch included.
-    ...(policy ? { allowCustomBaseUrl: clientOptions.allowCustomBaseUrl ?? false } : {}),
+    // Under a host's policy nothing is read from the environment, this switch included, and a loopback address (a
+    // local mock) is refused unless the host allows it, or allows a custom address.
+    ...(policy
+      ? {
+          allowCustomBaseUrl: clientOptions.allowCustomBaseUrl ?? false,
+          allowLoopbackBaseUrl: clientOptions.allowLoopbackBaseUrl ?? clientOptions.allowCustomBaseUrl ?? false,
+        }
+      : {}),
   });
   const { redactor } = client;
   const runtime = defaultToolRuntime();
