@@ -10,7 +10,7 @@ How the server protects the Dalux API key and the data it reads, and where the r
 - **Tool access is not data access.** A gateway controls who may call which tool; every permitted caller still sees every project the API identity can see. To separate data, run several instances with different API identities or `DALUX_ALLOWED_PROJECT_IDS`, and route each group to its own instance.
 - **Writes are off by default.** When enabled they can be narrowed with the allowlists in [configuration.md](configuration.md#access-control), and write tools are annotated as destructive so clients can ask for confirmation.
 - **Dalux content is untrusted input.** Task texts, form answers, file names and file contents are written by project participants. Tool results label them as data; clients that combine this server with other tools should treat them accordingly.
-- **The API key stays on the API origin.** The key is never sent to another origin (redirects are handled manually), pagination links are only followed on the configured base URL and resource, and error messages carry no Dalux text: the HTTP status, a documented Dalux error code with our hint, and a parsed Retry-After. Everything a gateway instance returns is redacted of its key (the whole key, in any of its forms) on a best-effort basis; audit records also of every piece of six characters or more. See the threat model below for what is and is not guaranteed.
+- **The API key stays on the API origin.** The key is never sent to another origin (redirects are handled manually), pagination links are only followed on the configured base URL and resource, and error messages carry no Dalux text: the HTTP status, a documented Dalux error code with our hint, and a parsed Retry-After. Everything a gateway instance or the standalone server returns is redacted of its key (the whole key, in any of its forms) on a best-effort basis; audit records also of every piece of six characters or more. See the threat model below for what is and is not guaranteed.
 - **Export links are bearer capabilities.** `dalux_export_quality_plans` returns a link that works without authentication until it expires (`DALUX_EXPORT_TTL_MINUTES`, optionally one-time). It reaches the language model and the conversation like any tool result. Disable the tool with `DALUX_DISABLED_TOOLS` ([configuration.md](configuration.md)) where that is not acceptable.
 - **Personal data.** Project users, assignees and attachments contain personal data, which reaches the language model your client uses. Disable `dalux_list_project_users` with `DALUX_DISABLED_TOOLS` if you do not need it.
 
@@ -23,8 +23,9 @@ audit.
 **Scope.** Guarantees (a), (b) and (c) apply to the embeddable gateway
 (`./gateway`), the surface a multi-tenant host uses. The standalone MCP
 server, configured from the environment for one key, keeps best-effort
-redaction: its errors, audit records, downloads and exports are redacted with
-its key, but it is not held to these guarantees.
+redaction: its errors, audit records, downloads, exports and successful
+results are redacted with its key (results with the same whole-key redaction
+and final check as the gateway's), but it is not held to these guarantees.
 
 **Guaranteed:**
 
@@ -49,7 +50,8 @@ its key, but it is not held to these guarantees.
 customer's own key back in data. Results are redacted on a best-effort
 basis: the exact key and its URL- and JSON-encoded forms, in strings, object
 keys and the string form of numbers and booleans, are replaced by
-`"‹redacted›"` before anything is serialised. Only the whole key is matched
+`"‹redacted›"` before anything is serialised, as are credential-shaped pairs
+such as `x-api-key: …`. Only the whole key is matched
 in a result, an error text, a file (downloaded, streamed or exported), its
 name, type and size, and the ids handed to a hook: Dalux's data is passed on
 as it came, and a text or a file that only shares some characters with the
@@ -82,7 +84,8 @@ before anything is built from the key. As a cheap first filter it also
 refuses a key that shares a piece of 6 characters with a string literal in
 `src/` (`src/fixed-corpus.generated.ts`, kept up to date by a test). The
 refusal is a fixed text that never repeats the key. The standalone MCP server applies
-the same redaction to errors, audit records, downloads and exports on a
-best-effort basis; its other successful results are passed on as Dalux
-returned them. Project references that match several
+the same redaction to errors, audit records, downloads, exports and
+successful results on a best-effort basis: in a result only the whole key, in
+any of its forms, is matched, image data is passed on unchanged, and a result
+whose text still holds the whole key is withheld. Project references that match several
 projects name the candidates from the project list (Dalux data).

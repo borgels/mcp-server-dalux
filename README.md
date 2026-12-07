@@ -113,7 +113,7 @@ The container serves streamable HTTP at `/mcp`. It does not terminate TLS; put i
 ## Security in short
 
 - Every caller acts with the rights of one Dalux API identity. Give that identity only the projects it needs, and put per-user access control in a gateway in front of the server, or limit projects with `DALUX_ALLOWED_PROJECT_IDS`.
-- The API key is never sent to another host and is redacted from errors, logs, the audit log and exports; inside `./gateway` also from every result.
+- The API key is never sent to another host and is redacted from errors, logs, the audit log, exports and every result, in every mode.
 - Text from Dalux (task descriptions, form answers, file names) is treated as data, not as instructions.
 - Tasks, users and photos contain personal data, which reaches the language model your client uses.
 

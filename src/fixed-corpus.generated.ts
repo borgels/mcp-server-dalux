@@ -269,7 +269,7 @@ export const FIXED_CORPUS: readonly string[] = [
   "/version_sets",
   "/version_sets/",
   "/workpackages",
-  "0.10.0",
+  "0.10.1",
   "0:0:0:0:0:0:0:1",
   "100000000000000001",
   "127.0.0.1",
