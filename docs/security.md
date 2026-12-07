@@ -50,7 +50,8 @@ and final check as the gateway's), but it is not held to these guarantees.
 customer's own key back in data. Results are redacted on a best-effort
 basis: the exact key and its URL- and JSON-encoded forms, in strings, object
 keys and the string form of numbers and booleans, are replaced by
-`"‹redacted›"` before anything is serialised. Only the whole key is matched
+`"‹redacted›"` before anything is serialised, as are credential-shaped pairs
+such as `x-api-key: …`. Only the whole key is matched
 in a result, an error text, a file (downloaded, streamed or exported), its
 name, type and size, and the ids handed to a hook: Dalux's data is passed on
 as it came, and a text or a file that only shares some characters with the

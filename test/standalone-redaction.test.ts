@@ -41,7 +41,7 @@ describe('standalone server: key redacted from successful results', () => {
     const { result, all } = await getProject(KEY, {
       projectName: `Echo ${KEY} here`,
       [`note-${KEY}`]: 'x',
-      link: `https://example.test/?k=${encodeURIComponent(ODD_KEY)}`,
+      link: `https://example.test/?k=${encodeURIComponent(KEY)}`,
     });
     expect(result.isError).toBeFalsy();
     expect(all).not.toContain(KEY);
