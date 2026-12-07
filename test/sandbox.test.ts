@@ -32,31 +32,40 @@ afterEach(() => setSandboxLimits({}));
 
 describe('the sandbox for photos', () => {
   it('keeps the process under its ceiling with heavy photos in a row and from several calls at once', async () => {
-    // A 24 MP photo needs several hundred MB to decode; the headroom here is lower, so some are stopped.
-    const heavy = photo(6000, 4000);
-    const light = photo(3000, 2000);
-    const headroom = 400 * MB;
-    setSandboxLimits({ headroomBytes: headroom });
+    // 12 MP photos (a few hundred MB each to decode) and smaller ones, from three calls at once: twelve jobs in a row.
+    const heavy = photo(4000, 3000);
+    const light = photo(2000, 1500);
+    setSandboxLimits({});
     const base = process.memoryUsage.rss();
     const { result, peak } = await peakRss(() =>
       Promise.all(
-        // Three calls at once, each with heavy and light photos.
         [0, 1, 2].map(() =>
           Promise.all([heavy, light, heavy, light].map(bytes => runSandboxed({ kind: 'image', bytes, maxEdge: 1568 }, { deadline: deadline() }))),
         ),
       ),
     );
     const outcomes = result.flat();
-    // A photo is shown, stopped for memory, or (while memory freed by the one before has not yet gone back to the
-    // system) refused as busy; never anything else. Light photos are shown at least sometimes.
-    outcomes.forEach((outcome, index) => {
-      expect(outcome.ok || outcome.reason === 'memory' || outcome.reason === 'busy', `${index}: ${JSON.stringify(outcome)}`).toBe(true);
-    });
-    expect(outcomes.filter((outcome, index) => index % 2 === 1 && outcome.ok).length).toBeGreaterThan(0);
-    // The ceiling holds across all twelve, also while jobs follow each other: the process never grew by more than the
-    // headroom, give or take one decoder allocation between two checks of the watch (every 10 ms).
-    expect((peak - base) / MB).toBeLessThan((headroom + 64 * MB) / MB);
+    expect(outcomes.map(outcome => (outcome.ok ? 'ok' : outcome.reason))).toEqual(Array(12).fill('ok'));
+    // One worker at a time, each gone before the next: the process never grew by more than the headroom.
+    expect((peak - base) / MB).toBeLessThan(DEFAULT_SANDBOX_HEADROOM_BYTES / MB);
   }, 180_000);
+
+  it('stops a photo that takes the process over its ceiling, and the process stays under it', async () => {
+    // A 24 MP photo needs several hundred MB to decode; the headroom here is lower.
+    const heavy = photo(6000, 4000);
+    const headroom = 150 * MB;
+    setSandboxLimits({ headroomBytes: headroom });
+    const base = process.memoryUsage.rss();
+    const { result, peak } = await peakRss(() =>
+      Promise.all([heavy, heavy].map(bytes => runSandboxed({ kind: 'image', bytes, maxEdge: 1568 }, { deadline: deadline() }))),
+    );
+    // The first is stopped for memory; the second is stopped too, or refused as busy while the freed memory has not
+    // yet gone back to the system.
+    expect(result[0]).toEqual({ ok: false, reason: 'memory' });
+    expect(['memory', 'busy']).toContain(result[1]!.ok ? 'ok' : result[1]!.reason);
+    // Give or take one decoder allocation between two checks of the watch (every 10 ms).
+    expect((peak - base) / MB).toBeLessThan((headroom + 96 * MB) / MB);
+  }, 120_000);
 
   it('refuses a new photo while the process is above its ceiling', async () => {
     setSandboxLimits({ ceilingBytes: 1 });
