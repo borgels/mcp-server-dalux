@@ -164,6 +164,31 @@ export const DALUX_CAPABILITIES: DaluxCapability[] = [
     keywords: ['forms', 'formularer', 'tjeklister', 'checklists', 'apv', 'sikkerhedsrunde', 'tilsyn', 'overview', 'count', 'status'],
   },
   {
+    id: 'dalux_project_changes_since',
+    title: 'Changes Since a Date (Dalux Field)',
+    description:
+      'What has happened since a date on one project or on every project the call may reach: tasks opened and closed by usage and company, new registrations per plan, forms per template. Companies, not people.',
+    risk: 'read',
+    examples: [
+      { since: '2026-11-30', timeZone: 'Europe/Copenhagen' },
+      { projectId: '100000000000000001', since: '2026-11-01', until: '2026-12-01', timeZone: 'Europe/Copenhagen' },
+    ],
+    identifierFormats: ['projectId (optional)', 'since/until (YYYY-MM-DD or ISO date-time)', 'timeZone (IANA)'],
+    safetyNotes: ['Read-only. Names no person: responsible users are given as their company.'],
+    keywords: ['siden', 'since', 'changes', 'nyt', 'what happened', 'hvad er sket', 'byggemøde', 'site meeting', 'ugen', 'week', 'mine projekter', 'all projects', 'lukket', 'closed', 'nye mangler'],
+  },
+  {
+    id: 'dalux_handover_readiness',
+    title: 'Ready for Handover (Dalux Field)',
+    description:
+      'Whether a project is ready for handover: control points without registration or with only open registrations, open forms and open defects, with one status (ready, not_ready, unknown). Companies, not people.',
+    risk: 'read',
+    examples: [{ projectId: '100000000000000001' }, { projectId: '100000000000000001', workpackageId: '<workpackageId>' }],
+    identifierFormats: ['projectId', 'workpackageId (optional)'],
+    safetyNotes: ['Read-only.'],
+    keywords: ['aflevering', 'handover', 'klar', 'ready', 'ks-mappe', 'kontrolpunkter', 'mangler registrering', 'missing registration', 'åbne formularer', 'closeout', 'kvalitetssikring'],
+  },
+  {
     id: 'dalux_list_task_attachments',
     title: 'List Task Attachments (Dalux Field)',
     description: 'List attachments (photos, documents) across all tasks on a project, with file metadata. Download links in the result need the server API key and cannot be opened directly.',

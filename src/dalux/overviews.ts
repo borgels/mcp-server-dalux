@@ -18,40 +18,40 @@ import { isNoTaskChanges } from './tasks.js';
  */
 
 /** Pages read per list in one overview call (each Dalux page is about 100 items). */
-const OVERVIEW_MAX_PAGES = 25;
+export const OVERVIEW_MAX_PAGES = 25;
 /** Rows returned at most; the counts always cover every task read. */
 export const MAX_OVERVIEW_ROWS = 500;
 const DEFAULT_OVERVIEW_ROWS = 100;
 
-type Json = Record<string, unknown>;
+export type Json = Record<string, unknown>;
 
-function record(value: unknown): Json {
+export function record(value: unknown): Json {
   return value && typeof value === 'object' && !Array.isArray(value) ? (value as Json) : {};
 }
 
 /** A list item: Dalux wraps most of them in `data`. */
-function itemData(item: unknown): Json {
+export function itemData(item: unknown): Json {
   const value = record(item);
   return 'data' in value ? record(value.data) : value;
 }
 
-function text(value: unknown): string | undefined {
+export function text(value: unknown): string | undefined {
   if (typeof value === 'string') return value;
   if (typeof value === 'number' && Number.isFinite(value)) return String(value);
   return undefined;
 }
 
-function count(value: unknown): number {
+export function count(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : 0;
 }
 
 /** True when the list was read to its end (no more pages, or the end of an incremental list). */
-function readToEnd(page: PageResult): boolean {
+export function readToEnd(page: PageResult): boolean {
   return page.nextPage === undefined || page.endOfIncrementalStream;
 }
 
 /** Incremental lists can repeat an item on a later page: the latest occurrence wins. */
-function latestById(items: unknown[], idField: string): Json[] {
+export function latestById(items: unknown[], idField: string): Json[] {
   const byId = new Map<string, Json>();
   const withoutId: Json[] = [];
   for (const item of items) {
@@ -66,16 +66,16 @@ function latestById(items: unknown[], idField: string): Json[] {
   return [...byId.values(), ...withoutId];
 }
 
-function limitRows<T>(rows: T[], limit: number | undefined): { rows: T[]; truncated: boolean } {
-  const max = Math.min(Math.max(limit ?? DEFAULT_OVERVIEW_ROWS, 0), MAX_OVERVIEW_ROWS);
+export function limitRows<T>(rows: T[], limit: number | undefined, fallback = DEFAULT_OVERVIEW_ROWS): { rows: T[]; truncated: boolean } {
+  const max = Math.min(Math.max(limit ?? fallback, 0), MAX_OVERVIEW_ROWS);
   return { rows: rows.slice(0, max), truncated: rows.length > max };
 }
 
-function bump(map: Map<string, number>, key: string): void {
+export function bump(map: Map<string, number>, key: string): void {
   map.set(key, (map.get(key) ?? 0) + 1);
 }
 
-function sortedCounts(map: Map<string, number>): Record<string, number> {
+export function sortedCounts(map: Map<string, number>): Record<string, number> {
   return Object.fromEntries([...map.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])));
 }
 
@@ -105,6 +105,8 @@ export interface TaskOverviewInput {
   byCompany?: boolean;
   /** Add opened, closed and open-at-end counts per week or month (see `trend` in the answer). */
   trend?: TrendUnit;
+  /** Order of the open tasks: longest since the last change first (default), or the oldest task first. */
+  orderBy?: 'lastChange' | 'created';
   limit?: number;
 }
 
@@ -173,7 +175,7 @@ export function periodBounds(
   return { ...(from === undefined ? {} : { from }), ...(to === undefined ? {} : { to }) };
 }
 
-function inPeriod(date: string | null, bounds: { from?: number; to?: number }): boolean {
+export function inPeriod(date: string | null, bounds: { from?: number; to?: number }): boolean {
   if (bounds.from === undefined && bounds.to === undefined) return true;
   const time = date === null ? Number.NaN : Date.parse(date);
   if (Number.isNaN(time)) return false;
@@ -252,10 +254,16 @@ export function trendPeriods(
   return periods;
 }
 
-function timeOf(value: string | null): number | undefined {
+export function timeOf(value: string | null): number | undefined {
   if (value === null) return undefined;
   const time = Date.parse(value);
   return Number.isNaN(time) ? undefined : time;
+}
+
+/** Whole days from a time to now; null for a missing or future time. */
+export function daysSince(value: string | null, now = Date.now()): number | null {
+  const time = timeOf(value);
+  return time === undefined || time > now ? null : Math.floor((now - time) / DAY);
 }
 
 export interface TaskOverviewRow {
@@ -275,6 +283,8 @@ export interface TaskOverviewRow {
   lastChange: string | null;
   /** When the task got its present closed status; null while it is open or unknown. */
   closedAt: string | null;
+  /** Whole days since the task was created, while it is open; null otherwise. */
+  daysOpen: number | null;
   /** With byCompany: the company of the responsible user, by Dalux's project companies. */
   responsibleCompany?: { companyId: string | null; name: string | null };
   location: { building: string | null; level: string | null; drawing: string | null };
@@ -293,10 +303,12 @@ interface TaskFields {
   workpackageId?: string;
   lastChange?: string;
   closedAt?: string;
+  /** The responsible user just before the task got its present closed status: the one who fixed it. */
+  responsibleBeforeClose?: string;
 }
 
 /** The latest value of each field per task, from the change feed (read in Dalux's order, oldest first). */
-function foldChanges(changes: unknown[]): Map<string, TaskFields> {
+export function foldChanges(changes: unknown[]): Map<string, TaskFields> {
   const ordered = changes.map(itemData).map((change, index) => ({ change, index }));
   ordered.sort((a, b) => {
     const ta = text(a.change.timestamp) ?? '';
@@ -313,8 +325,16 @@ function foldChanges(changes: unknown[]): Map<string, TaskFields> {
     if (status !== undefined) {
       const wasClosed = taskState(state.status ?? null) === 'closed';
       const isClosed = taskState(status) === 'closed';
-      if (isClosed && !wasClosed) state.closedAt = text(change.timestamp);
-      if (!isClosed) state.closedAt = undefined;
+      if (isClosed && !wasClosed) {
+        state.closedAt = text(change.timestamp);
+        // Before this change's own responsible is applied below: the closing change often hands the task back to its
+        // creator for approval, so the one who fixed it is the one who held it before.
+        state.responsibleBeforeClose = state.responsibleUserId;
+      }
+      if (!isClosed) {
+        state.closedAt = undefined;
+        state.responsibleBeforeClose = undefined;
+      }
       state.status = status;
     }
     if ('currentResponsible' in fields) state.responsibleUserId = text(record(fields.currentResponsible).userId);
@@ -327,7 +347,7 @@ function foldChanges(changes: unknown[]): Map<string, TaskFields> {
   return byTask;
 }
 
-function taskRow(task: Json, fields: TaskFields | undefined): TaskOverviewRow {
+export function taskRow(task: Json, fields: TaskFields | undefined, now = Date.now()): TaskOverviewRow {
   const type = record(task.type);
   const location = record(task.location);
   const status = fields?.status ?? null;
@@ -347,6 +367,7 @@ function taskRow(task: Json, fields: TaskFields | undefined): TaskOverviewRow {
     created: text(task.created) ?? null,
     lastChange: fields?.lastChange ?? null,
     closedAt: taskState(status) === 'closed' ? (fields?.closedAt ?? null) : null,
+    daysOpen: taskState(status) === 'open' ? daysSince(text(task.created) ?? null, now) : null,
     location: {
       building: text(record(location.building).name) ?? null,
       level: text(record(location.level).name) ?? null,
@@ -355,12 +376,11 @@ function taskRow(task: Json, fields: TaskFields | undefined): TaskOverviewRow {
   };
 }
 
-export async function taskOverview(client: DaluxClient, input: TaskOverviewInput) {
-  const bounds = periodBounds(input.since, input.until, input.timeZone);
-  const project = encodePathParam(input.projectId, 'projectId');
+/** The tasks of a project with their latest status, responsible and dates (task list and change feed, every page). */
+export async function readTaskRows(client: DaluxClient, project: string, typeId?: string, now = Date.now()) {
   const tasksPage = await fetchPages(client, `/5.2/projects/${project}/tasks`, {
     maxPages: OVERVIEW_MAX_PAGES,
-    query: input.typeId ? { $filter: `data/type/typeId eq '${input.typeId.replace(/'/g, "''")}'` } : undefined,
+    query: typeId ? { $filter: `data/type/typeId eq '${typeId.replace(/'/g, "''")}'` } : undefined,
   });
   let changesPage: PageResult;
   try {
@@ -369,36 +389,56 @@ export async function taskOverview(client: DaluxClient, input: TaskOverviewInput
     if (!isNoTaskChanges(error)) throw error;
     changesPage = { items: [], pagesFetched: 1, endOfIncrementalStream: true };
   }
-
   const fields = foldChanges(changesPage.items);
-  const all = latestById(tasksPage.items, 'taskId')
+  const rows = latestById(tasksPage.items, 'taskId')
     .filter(task => task.deleted !== true)
-    .map(task => taskRow(task, fields.get(text(task.taskId) ?? '')));
+    .map(task => taskRow(task, fields.get(text(task.taskId) ?? ''), now));
+  return { rows, fields, tasksComplete: readToEnd(tasksPage), changesComplete: readToEnd(changesPage) };
+}
+
+export interface CompanyRef {
+  companyId: string | null;
+  name: string | null;
+}
+
+/** The company of each project user, by the project's users (companyId) and companies (name). */
+export async function readUserCompanies(client: DaluxClient, project: string) {
+  const users = await fetchPages(client, `/1.2/projects/${project}/users`, { maxPages: OVERVIEW_MAX_PAGES });
+  const companies = await fetchPages(client, `/3.1/projects/${project}/companies`, { maxPages: OVERVIEW_MAX_PAGES });
+  const companyOfUser = new Map<string, string>();
+  for (const user of latestById(users.items, 'userId')) {
+    const userId = text(user.userId);
+    const companyId = text(user.companyId);
+    if (userId !== undefined && companyId !== undefined) companyOfUser.set(userId, companyId);
+  }
+  const companyName = new Map<string, string>();
+  for (const company of latestById(companies.items, 'companyId')) {
+    const companyId = text(company.companyId);
+    const name = text(company.name);
+    if (companyId !== undefined && name !== undefined) companyName.set(companyId, name);
+  }
+  const companyOf = (userId: string | null | undefined): CompanyRef => {
+    const companyId = userId == null ? undefined : companyOfUser.get(userId);
+    return { companyId: companyId ?? null, name: companyId === undefined ? null : (companyName.get(companyId) ?? null) };
+  };
+  return { companyOf, complete: readToEnd(users) && readToEnd(companies) };
+}
+
+/** A company as a count key: its name, else its id, else "(none)". */
+export function companyKey(company: CompanyRef | undefined): string {
+  return company?.name ?? company?.companyId ?? '(none)';
+}
+
+export async function taskOverview(client: DaluxClient, input: TaskOverviewInput) {
+  const bounds = periodBounds(input.since, input.until, input.timeZone);
+  const project = encodePathParam(input.projectId, 'projectId');
+  const { rows: all, tasksComplete, changesComplete } = await readTaskRows(client, project, input.typeId);
 
   let companiesComplete = true;
   if (input.byCompany) {
-    const users = await fetchPages(client, `/1.2/projects/${project}/users`, { maxPages: OVERVIEW_MAX_PAGES });
-    const companies = await fetchPages(client, `/3.1/projects/${project}/companies`, { maxPages: OVERVIEW_MAX_PAGES });
-    companiesComplete = readToEnd(users) && readToEnd(companies);
-    const companyOfUser = new Map<string, string>();
-    for (const user of latestById(users.items, 'userId')) {
-      const userId = text(user.userId);
-      const companyId = text(user.companyId);
-      if (userId !== undefined && companyId !== undefined) companyOfUser.set(userId, companyId);
-    }
-    const companyName = new Map<string, string>();
-    for (const company of latestById(companies.items, 'companyId')) {
-      const companyId = text(company.companyId);
-      const name = text(company.name);
-      if (companyId !== undefined && name !== undefined) companyName.set(companyId, name);
-    }
-    for (const row of all) {
-      const companyId = row.responsibleUserId === null ? undefined : companyOfUser.get(row.responsibleUserId);
-      row.responsibleCompany = {
-        companyId: companyId ?? null,
-        name: companyId === undefined ? null : (companyName.get(companyId) ?? null),
-      };
-    }
+    const companies = await readUserCompanies(client, project);
+    companiesComplete = companies.complete;
+    for (const row of all) row.responsibleCompany = companies.companyOf(row.responsibleUserId);
   }
 
   const state = input.state ?? 'open';
@@ -457,10 +497,11 @@ export async function taskOverview(client: DaluxClient, input: TaskOverviewInput
     }
   }
 
-  // Open first with the oldest change on top (what has waited longest); closed last with the newest on top (what
-  // was just finished).
+  // Open first with the oldest change on top (what has waited longest), or with orderBy created the oldest task on
+  // top; closed last with the newest on top (what was just finished).
   const order = { open: 0, unknown: 1, closed: 2 } as const;
-  const when = (row: TaskOverviewRow) => row.lastChange ?? row.created ?? '';
+  const when = (row: TaskOverviewRow) =>
+    input.orderBy === 'created' && row.state !== 'closed' ? (row.created ?? '') : (row.lastChange ?? row.created ?? '');
   wanted.sort(
     (a, b) =>
       order[a.state] - order[b.state] ||
@@ -468,8 +509,7 @@ export async function taskOverview(client: DaluxClient, input: TaskOverviewInput
       a.taskId.localeCompare(b.taskId),
   );
   const { rows, truncated } = limitRows(wanted, input.limit);
-  const changesComplete = readToEnd(changesPage);
-  const complete = readToEnd(tasksPage) && changesComplete;
+  const complete = tasksComplete && changesComplete;
   return {
     projectId: input.projectId,
     complete,
@@ -491,7 +531,7 @@ export async function taskOverview(client: DaluxClient, input: TaskOverviewInput
     note: [
       'Status, responsible user and assigned role come from the Dalux change feed; a task without changes has state unknown.',
       'User ids are the project users of dalux_list_project_users.',
-      readToEnd(tasksPage) ? undefined : `The task list has more than ${OVERVIEW_MAX_PAGES} pages: the counts cover the tasks read so far.`,
+      tasksComplete ? undefined : `The task list has more than ${OVERVIEW_MAX_PAGES} pages: the counts cover the tasks read so far.`,
       changesComplete
         ? undefined
         : `The change feed has more than ${OVERVIEW_MAX_PAGES} pages and is read from its start, so the latest changes were not read: status, responsible user and last change can be out of date. Use dalux_get_task_changes with its nextPage to read on.`,
@@ -658,6 +698,8 @@ export async function formOverview(client: DaluxClient, input: FormOverviewInput
     complete,
     counts: {
       forms: forms.length,
+      // Open now, whatever the period: the filters other than since/until.
+      openNow: all.filter(form => taskState(form.status) === 'open').length,
       byStatus: sortedCounts(byStatus),
       byTemplate: Object.fromEntries(
         [...byTemplate.entries()]
@@ -669,7 +711,7 @@ export async function formOverview(client: DaluxClient, input: FormOverviewInput
     forms: rows,
     truncated,
     note: [
-      'Newest first. dalux_get_form gives a form’s answered fields.',
+      'Newest first. counts.openNow counts the forms not closed now, with the filters other than the period. dalux_get_form gives a form’s answered fields.',
       trend
         ? 'trend counts the forms created in each week (Monday) or month in timeZone (default UTC), by template, with the filters other than the period.'
         : undefined,

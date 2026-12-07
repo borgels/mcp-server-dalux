@@ -95,9 +95,12 @@ describe('the sink check', () => {
     expect(base.refused).toBeUndefined();
     // The caller's own text (an unknown tool name) and Dalux's content (the task) come back as they came (0.6.2):
     // they are not ours, so they are not a source of keys for this check.
-    const texts = base.outputs
-      .flatMap(output => visibleTexts(output))
-      .filter(text => text.length >= 6 && !text.includes('no_such_tool') && !text.includes('Check the railing'));
+    const usable = (output: unknown) =>
+      visibleTexts(output).filter(text => text.length >= 6 && !text.includes('no_such_tool') && !text.includes('Check the railing'));
+    // Every second window from the tool list, the others from the results and audit records: the tool list (with the
+    // answer forms, 0.9.0) holds far more texts, so drawing from all at once would rarely reach the rest.
+    const [toolList, ...rest] = base.outputs;
+    const pools = [usable(toolList), rest.flatMap(usable)];
     let seed = 13;
     const random = (n: number) => {
       seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648;
@@ -107,6 +110,7 @@ describe('the sink check', () => {
     let admitted = 0;
     // Most windows come from our own texts (the tool list) and are refused; enough rounds that some are admitted.
     for (let round = 0; round < 120; round += 1) {
+      const texts = pools[round % 2]!;
       const text = texts[random(texts.length)]!;
       const start = random(text.length - 5);
       const window = text.slice(start, start + 6);
