@@ -30,6 +30,8 @@ A [Model Context Protocol](https://modelcontextprotocol.io) server for the [Dalu
 | `dalux_list_file_areas`, `dalux_list_folders`, `dalux_list_files`, `dalux_list_version_sets` | Box structure and file metadata (`includeProperties` adds file properties to file lists). |
 | `dalux_download_file` | Content of one file revision (size-capped). |
 | `dalux_get_file_link` | A short-lived link, given by an embedding host, that streams a file revision to the person (no size cap). Only with `./gateway` and a `fileLinks` hook. |
+| `dalux_show_attachments` | The photos and attachments on one task or defect (`taskId`) or one form or checklist (`formId`, also a plan registration's form), shown in the conversation: photos as MCP `image` content (JPEG/PNG, upright, scaled to `maxEdge`, default 1568 px, without metadata; up to `maxImages`, default 5, max 10), the location's drawing snapshots, and the text of PDFs. Lists every attachment and why one is not shown. Dalux Field only (no Box Pro). See [Photos and files in the conversation](#photos-and-files-in-the-conversation). |
+| `dalux_show_file` | One Box file revision shown in the conversation: an image as `image` content, a PDF or text file as its text. Other formats point to `dalux_get_file_link`. |
 | `dalux_list_companies` | Companies on a project or in the company catalog. |
 | `dalux_list_property_mappings` | Property and metadata fields with their allowed values: file properties for a folder or file (Box), project metadata (for new projects or one project), company catalog metadata. |
 | `dalux_upload_file` *(write)* | Upload a new file or a new revision. |
@@ -103,6 +105,18 @@ claude mcp add --transport http dalux http://127.0.0.1:3000/mcp \
 ```
 
 Clients send `Authorization: Bearer <MCP_HTTP_TOKEN>`. The server will not start on a non-loopback address without a token of at least 32 characters. It does not terminate TLS; run it behind a reverse proxy or gateway that does.
+
+### Photos and files in the conversation
+
+`dalux_show_attachments` and `dalux_show_file` let the AI look at photos and read documents, and let the person see them in the conversation, instead of handing out links.
+
+- **Images** are returned as MCP `image` content (`{ type: 'image', data, mimeType }`), each behind a short text caption with its name, field, date and `attachmentId`. JPEG and PNG only (recognised by their bytes): decoded, turned upright from the EXIF orientation, scaled down by area averaging so the long edge is at most `maxEdge` (default 1568 px, what vision models use without scaling again) and encoded again as JPEG (quality lowered, then size, until it is at most 1 MB). Re-encoding drops all metadata, GPS included. A PNG that is already small enough is passed on unchanged. Images over 50 megapixels are refused. One answer holds at most `maxImages` (default 5, max 10) and 4 MB of images; the rest are listed with the reason, and a photo over the limit is not downloaded.
+- **PDFs** are returned as their text (pdf.js through `unpdf`), at most `maxDocumentChars` (default 40,000) per answer, with page markers. A PDF without text (a scan or a drawing) is listed, not shown. PDFs are not sent as embedded resources: AI apps do not reliably read them today.
+- **Other formats** (GIF, WebP, HEIC, Office files, models) are listed only.
+- **Nothing is kept.** Every file is fetched, prepared in memory and let go before the next one; nothing is written to disk or cached. The whole API key in a file's bytes (before and after re-encoding) withholds that file.
+- **Audit** records counts and sizes only (`shownImages`, `shownDocuments`, `notShown`, `sizeBytes`, `imageBytes`), never a file name or content.
+- **Embedding:** `callTool` returns the shown blocks in `shown` (text and image, in order), separate from `content`, so a host that only reads text is unaffected; a host passes `shown` on after `content`. Text in `shown` is redacted like the rest of the result; image data is never changed.
+- **Where to find them:** task attachments and form attachments are project-wide lists in the Dalux Build API (4.15), so the tool reads the whole list (up to 40 × 25 pages, within 150 seconds) and keeps those of the task or form.
 
 ## Configuration
 

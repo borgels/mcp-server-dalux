@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.10.0
+
+- **Photos and documents in the conversation** (#95): `show_attachments`
+  shows the photos and attachments on one task or defect (`taskId`) or one
+  form or checklist (`formId`, also a plan registration's form) as MCP
+  `image` content, so the AI can look at them and the person sees them:
+  upright from the EXIF orientation, scaled to `maxEdge` (default 1568 px),
+  without metadata, at most `maxImages` (default 5, max 10) and 4 MB per
+  answer, each behind a caption with its `attachmentId`. Drawing snapshots of
+  the location come too. PDFs come as their text (`includeDocuments`,
+  `maxDocumentChars`); other formats are listed with a reason. Dalux Field
+  alone is enough (form and task attachments do not need Box Pro).
+- `show_file` shows one Box file revision: an image as `image` content, a PDF
+  or text file as its text; other formats point to `get_file_link`.
+- Nothing is kept: each file is fetched, prepared in memory and let go; the
+  whole API key in a file's bytes withholds it. Audit gets counts and sizes
+  only.
+- Gateway: `callTool` returns the shown blocks in a new optional field
+  `shown` (text and image, in order), apart from `content`, so hosts that
+  read text only are unaffected. Image data is not redacted or changed; text
+  in `shown` is.
+- New dependencies, all pure JavaScript: `jpeg-js`, `pngjs`, `unpdf`.
+- Key admission also refuses a key that shares a piece with zod's own words
+  in an invalid-input answer ("received undefined").
+
 ## 0.9.0
 
 - **What has happened since a date** (#90): `project_changes_since` counts,

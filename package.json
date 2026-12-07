@@ -1,6 +1,6 @@
 {
   "name": "mcp-server-dalux",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "mcpName": "io.github.borgels/mcp-server-dalux",
   "description": "Unofficial MCP server for the Dalux Build API (Field and Box).",
   "type": "module",
@@ -54,7 +54,10 @@
   "homepage": "https://github.com/borgels/mcp-server-dalux#readme",
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
+    "jpeg-js": "^0.4.4",
+    "pngjs": "^7.0.0",
     "undici": "^7.30.5",
+    "unpdf": "^3.0.0",
     "zod": "^4.6.7"
   },
   "overrides": {
@@ -67,6 +70,7 @@
   },
   "devDependencies": {
     "@types/node": "^26.6.6",
+    "@types/pngjs": "^6.0.5",
     "ajv": "^8.20.0",
     "tsup": "^8.5.1",
     "tsx": "^4.23.15",

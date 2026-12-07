@@ -192,6 +192,8 @@ const SAMPLES: Record<string, Sample[]> = {
   ],
   download_file: [{ ...area, fileId: 'x1', fileRevisionId: 'r1' }],
   get_file_link: [{ ...area, fileId: 'x1', fileRevisionId: 'r1' }],
+  show_attachments: [{ projectId: '1001', taskId: 't1' }, { projectId: '1001', formId: 'f1' }],
+  show_file: [{ ...area, fileId: 'x1', fileRevisionId: 'r1' }],
   list_companies: [
     { projectId: '1001' },
     { projectId: '1001', companyId: 'c1' },

@@ -20,6 +20,7 @@ import { LicenseError } from './dalux/license.js';
 import { DaluxHttpError, documentedErrorCode } from './errors.js';
 import { FALLBACK_FILE_NAME, openFile as openDaluxFile, type FileLinks, type OpenedFile } from './dalux/file-links.js';
 import { isExactProjectId } from './dalux/project-ref.js';
+import { shownContentOf } from './dalux/show.js';
 import { defaultExportDir, getExportConfig } from './export/config.js';
 import {
   DALUX_TOOLS,
@@ -80,8 +81,22 @@ export interface GatewayToolDefinition {
  */
 export type GatewayFailure = FailureMetadata;
 
+/** An image in an answer (show_attachments, show_file): base64 JPEG or PNG, passed on as it is. */
+export interface GatewayImageContent {
+  type: 'image';
+  data: string;
+  mimeType: 'image/jpeg' | 'image/png';
+}
+
 export interface GatewayToolResult {
   content: Array<{ type: 'text'; text: string }>;
+  /**
+   * What show_attachments and show_file show, in MCP content form, for the host to put after `content` in the answer
+   * it passes on: each photo as an image behind a text caption, and document text as text. Absent on other tools and
+   * on errors. Text is redacted like the rest of the result; image data is never redacted or changed (the bytes are
+   * checked for the whole API key before they are encoded, and an image that holds it is not shown).
+   */
+  shown?: Array<{ type: 'text'; text: string } | GatewayImageContent>;
   structuredContent?: GatewayJsonValue;
   isError?: boolean;
   /** On an error result from the upstream API only: its HTTP status, request id and documented error code (see GatewayFailure). */
@@ -387,14 +402,17 @@ function buildDaluxGateway(options: DaluxGatewayOptions, apiKey: string) {
             // The whole finalisation inside the error boundary: anything that throws here (a value whose toJSON
             // throws, a value that cannot be copied) ends in the fixed withheld result.
             try {
+              // Image data is set aside before redaction and put back unchanged afterwards (its bytes were checked
+              // for the key before they were encoded); everything else is redacted and checked as before.
+              const { result: textOnly, images } = setImagesAside(result);
               const final = withDataInText(
                 withFailureInForm(
-                  JSON.parse(JSON.stringify(redactDeep(redactDeep(result, redactor), redactor))) as GatewayToolResult,
+                  JSON.parse(JSON.stringify(redactDeep(redactDeep(textOnly, redactor), redactor))) as GatewayToolResult,
                 ),
               );
               // The sink check, as the very last step: a result that still holds the whole key anywhere, outer
               // fields included, is withheld whole. It covers the JSON in the text as well.
-              return leaksSecret(final, redactor) ? withheldResult() : final;
+              return leaksSecret(final, redactor) ? withheldResult() : putImagesBack(final, images);
             } catch {
               return withheldResult();
             }
@@ -493,7 +511,9 @@ function buildDaluxGateway(options: DaluxGatewayOptions, apiKey: string) {
         runtime,
       );
       const text = tool.returnsDaluxContent ? `${tool.summary} ${UNTRUSTED_CONTENT_NOTE}` : tool.summary;
-      return jsonResult(text, data);
+      const result = jsonResult(text, data);
+      const shown = shownContentOf(data);
+      return shown ? { ...result, shown: [...shown] } : result;
     } catch (error) {
       return errorFor(error, redactor);
     }
@@ -502,6 +522,37 @@ function buildDaluxGateway(options: DaluxGatewayOptions, apiKey: string) {
 
 /** One gateway instance, as returned by createDaluxGateway. */
 export type DaluxGateway = ReturnType<typeof createDaluxGateway>;
+
+/** Placeholder text an image stands as while the rest of the result is redacted. */
+const IMAGE_SLOT = '\u0000image\u0000';
+
+/** The result with each shown image replaced by a placeholder text, and the images in order. */
+function setImagesAside(result: GatewayToolResult): { result: GatewayToolResult; images: GatewayImageContent[] } {
+  const images: GatewayImageContent[] = [];
+  if (!Array.isArray(result.shown)) return { result, images };
+  const shown = result.shown.map(block => {
+    if (block && block.type === 'image' && typeof block.data === 'string' && /^image\/(jpeg|png)$/.test(block.mimeType)) {
+      images.push({ type: 'image', data: block.data, mimeType: block.mimeType });
+      return { type: 'text' as const, text: IMAGE_SLOT };
+    }
+    return block;
+  });
+  return { result: { ...result, shown }, images };
+}
+
+function putImagesBack(result: GatewayToolResult, images: GatewayImageContent[]): GatewayToolResult {
+  if (!Array.isArray(result.shown)) return result;
+  let next = 0;
+  return {
+    ...result,
+    shown: result.shown.flatMap(block => {
+      if (block.type === 'text' && block.text === IMAGE_SLOT) {
+        return next < images.length ? [images[next++]!] : [];
+      }
+      return [block];
+    }),
+  };
+}
 
 /** The data as it came; callTool redacts it and only then copies it as JSON. */
 function jsonResult(text: string, structuredContent: unknown): GatewayToolResult {
