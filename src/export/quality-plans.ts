@@ -10,7 +10,7 @@ import type { ExportConfig, ExportLimits } from './config.js';
 import type { ExportFile } from './delivery.js';
 import * as zlib from 'node:zlib';
 import { ZipWriter } from './zip.js';
-import { EXPORT_FILE_REFUSED, EXPORT_PATH_REFUSED, WITHHELD_FILE_NAME, WITHHELD_FILE_NOTE } from '../fallbacks.js';
+import { ARCHIVE_TOO_LARGE, EXPORT_FILE_REFUSED, EXPORT_PATH_REFUSED, WITHHELD_FILE_NAME, WITHHELD_FILE_NOTE } from '../fallbacks.js';
 
 /**
  * Export of the inspection and test plans of a project: plans, their
@@ -31,8 +31,9 @@ import { EXPORT_FILE_REFUSED, EXPORT_PATH_REFUSED, WITHHELD_FILE_NAME, WITHHELD_
  *   carry formId, the field key they were added to and a fileDownload link
  *   on the API origin (outside the API base path).
  *
- * The archive is written to disk entry by entry; only the files currently
- * downloading are held in memory. Order is deterministic: plans by kind,
+ * The archive is written entry by entry, into memory before it goes to disk
+ * (exportQualityPlans) or into a stream to the person (src/export/stream.ts);
+ * only the files currently downloading are held. Order is deterministic: plans by kind,
  * name and id; control points by number; registrations by creation time.
  */
 
@@ -121,22 +122,43 @@ interface PhotoEntry extends Json {
   path: string | null;
 }
 
+/** Options for writing a prepared export into an archive. */
+export interface ExportWriteOptions {
+  /** Stops the downloads (the reader of a streamed archive went away). */
+  abort?: AbortSignal;
+  /** Download one file at a time, so only the file being written is held (a streamed archive). */
+  oneAtATime?: boolean;
+}
+
 /**
- * Run the export and write the archive into `outDir`. `config.maxTotalBytes`
+ * An export whose lists are read and whose index is built, ready to be
+ * written into an archive: `writeInto` downloads the photos one after the
+ * other and writes them, then the index files, into a ZipWriter (to memory,
+ * or to a stream). It can be called once.
+ */
+export interface PreparedQualityPlanExport {
+  startedAt: Date;
+  /** The archive's download name, built from ids only (`[A-Za-z0-9._-]`, ends in `.zip`). */
+  fileName: string;
+  writeInto(zip: ZipWriter, options?: ExportWriteOptions): Promise<{ summary: QualityPlanExportSummary; truncated: boolean }>;
+}
+
+/**
+ * Read the lists of the export and build its index. `config.maxTotalBytes`
  * caps the whole archive, index files included.
  *
  * Memory: the project's plan lists, form list, attachment list and the
  * index are held in memory (proportional to the project, typically a few
  * MB); downloads in flight reserve maxFileBytes each, up to
- * maxInflightBytes (at least one download runs).
+ * maxInflightBytes (at least one download runs), or one at a time with
+ * `oneAtATime`.
  */
-export async function exportQualityPlans(
+export async function prepareQualityPlanExport(
   client: DaluxClient,
   input: QualityPlanExportInput,
   config: ExportLimits,
-  outDir: string,
   now: () => Date = () => new Date(),
-): Promise<QualityPlanExportResult> {
+): Promise<PreparedQualityPlanExport> {
   const startedAt = now();
   const deadline = startedAt.getTime() + config.timeoutMs;
   const failures: ExportFailure[] = [];
@@ -463,22 +485,31 @@ export async function exportQualityPlans(
     throw new Error('The export index alone would exceed the archive size limit (DALUX_EXPORT_MAX_TOTAL_BYTES).');
   }
 
-  // Write photos, then the index files.
-  const id = randomUUID();
-  const finalPath = join(outDir, `${id}.zip`);
-  // The sink check on the real local paths, before anything is written: the host's hook gets `file.path` as it is.
-  if (client.redactor.matches(finalPath)) {
-    throw new Error(EXPORT_PATH_REFUSED);
-  }
-  // Built in memory (capped by DALUX_EXPORT_MAX_TOTAL_BYTES): nothing reaches disk before the sink check on the
-  // complete bytes.
-  const zip = ZipWriter.memory(startedAt);
-  let written = false;
+  // From ids only: a project's number or name is Dalux's text.
+  const label = /^\d{1,40}$/.test(input.projectId) && !client.redactor.matches(input.projectId) ? input.projectId : 'project';
+  const named = `dalux-quality-plans-${label}-${timestampPart(startedAt)}.zip`;
+  // The whole archive name, after concatenation, checked as the last step; the fallback is a fixed literal.
+  const fileName = client.redactor.matches(named) ? 'dalux-quality-plans.zip' : named;
 
-  try {
+  let used = false;
+  const writeInto = async (zip: ZipWriter, options: ExportWriteOptions = {}) => {
+    if (used) throw new Error('The export was already written.');
+    used = true;
+    const abort = options.abort;
+    const limits = {
+      maxFileBytes: config.maxFileBytes,
+      maxInflightBytes: options.oneAtATime ? config.maxFileBytes : config.maxInflightBytes,
+    };
     const timeLimit = () => (Date.now() > deadline ? stop('Skipped: the export time limit was reached.') : undefined);
-    const outcomes = downloadInOrder(client, photoJobs, config, () => (truncated ? stopMessage : timeLimit()));
+    const outcomes = downloadInOrder(
+      client,
+      photoJobs,
+      limits,
+      () => (abort?.aborted ? 'Stopped.' : truncated ? stopMessage : timeLimit()),
+      abort,
+    );
     for await (const { job, outcome } of outcomes) {
+      if (abort?.aborted) throw new Error('The export was stopped.');
       const entry = job.meta as PhotoEntry;
       // Once a limit is reached every remaining file is skipped, also those already downloading.
       const skipped =
@@ -543,9 +574,40 @@ export async function exportQualityPlans(
     if (withheld) {
       await zip.add(WITHHELD_FILE_NAME, new TextEncoder().encode(WITHHELD_FILE_NOTE), { compress: true });
     }
+    return { summary, truncated };
+  };
+  return { startedAt, fileName, writeInto };
+}
+
+/**
+ * Run the export and write the archive into `outDir`. The archive is built
+ * in memory (capped by DALUX_EXPORT_MAX_TOTAL_BYTES) and written only once
+ * its complete bytes have passed the sink check.
+ */
+export async function exportQualityPlans(
+  client: DaluxClient,
+  input: QualityPlanExportInput,
+  config: ExportLimits,
+  outDir: string,
+  now: () => Date = () => new Date(),
+): Promise<QualityPlanExportResult> {
+  const prepared = await prepareQualityPlanExport(client, input, config, now);
+  const id = randomUUID();
+  const finalPath = join(outDir, `${id}.zip`);
+  // The sink check on the real local paths, before anything is written: the host's hook gets `file.path` as it is.
+  if (client.redactor.matches(finalPath)) {
+    throw new Error(EXPORT_PATH_REFUSED);
+  }
+  // Built in memory (capped by DALUX_EXPORT_MAX_TOTAL_BYTES): nothing reaches disk before the sink check on the
+  // complete bytes.
+  const zip = ZipWriter.memory(prepared.startedAt);
+  let written = false;
+
+  try {
+    const { summary, truncated } = await prepared.writeInto(zip);
     const sizeBytes = await zip.finish();
     if (sizeBytes > config.maxTotalBytes) {
-      throw new Error('The export archive would exceed the archive size limit (DALUX_EXPORT_MAX_TOTAL_BYTES).');
+      throw new Error(ARCHIVE_TOO_LARGE);
     }
     // The sink check on the finished archive's complete bytes, the zip format's own records included (a name next to
     // a signature, `.csvPK`), read byte for byte and as UTF-8. The catch below removes the temporary file.
@@ -556,16 +618,10 @@ export async function exportQualityPlans(
     // Only a clean archive is written, and only once: `wx` never replaces a file.
     written = true;
     await writeFile(finalPath, bytes, { flag: 'wx', mode: 0o600 });
-
-    // From ids only: a project's number or name is Dalux's text.
-    const label = /^\d{1,40}$/.test(input.projectId) && !client.redactor.matches(input.projectId) ? input.projectId : 'project';
-    const named = `dalux-quality-plans-${label}-${timestampPart(startedAt)}.zip`;
-    // The whole archive name, after concatenation, checked as the last step; the fallback is a fixed literal.
-    const fileName = client.redactor.matches(named) ? 'dalux-quality-plans.zip' : named;
     return {
       file: {
         path: finalPath,
-        fileName,
+        fileName: prepared.fileName,
         sizeBytes,
         contentType: 'application/zip',
       },
@@ -577,6 +633,41 @@ export async function exportQualityPlans(
     if (written) await rm(finalPath, { force: true }).catch(() => undefined);
     throw error;
   }
+}
+
+/**
+ * The plan filters (ids or exact names) that match no plan of the project, for checking a filter before an export
+ * link is handed out. Reads the plan lists of the kinds asked for only.
+ */
+export async function unmatchedPlanFilters(
+  client: DaluxClient,
+  input: Pick<QualityPlanExportInput, 'projectId' | 'kind' | 'plans'>,
+  timeoutMs: number,
+): Promise<string[]> {
+  if (!input.plans?.length) return [];
+  const deadline = Date.now() + timeoutMs;
+  const projectPath = `/projects/${encodePathParam(input.projectId, 'projectId')}`;
+  const kinds: PlanKind[] = input.kind === 'all' ? ['inspection', 'test'] : [input.kind];
+  const lists = await Promise.allSettled(
+    kinds.map(async kind => {
+      const path = PLAN_PATHS[kind].plans.replace('/projects/{projectId}', projectPath);
+      const items = await beforeDeadline(fetchAll(client, path, deadline), deadline);
+      return latestItems(items, `${kind}PlanId`).map(raw => ({
+        planId: String(raw[`${kind}PlanId`]).toLowerCase(),
+        name: stringOr(raw.name, '').trim().toLowerCase(),
+      }));
+    }),
+  );
+  const failed = lists.find(list => list.status === 'rejected');
+  // As in the export: a list that cannot be read is no reason to refuse, unless none can be read. A filter is only
+  // refused when every list was read and none has the plan.
+  if (failed && lists.every(list => list.status === 'rejected')) throw failed.reason;
+  if (failed) return [];
+  const plans = lists.flatMap(list => (list.status === 'fulfilled' ? list.value : []));
+  return input.plans.filter(value => {
+    const wanted = value.trim().toLowerCase();
+    return !plans.some(plan => plan.planId === wanted || plan.name === wanted);
+  });
 }
 
 type DownloadOutcome = { bytes: Uint8Array; contentType: string } | { error: string } | { skipped: string };
@@ -594,6 +685,7 @@ async function* downloadInOrder(
   jobs: PhotoJob[],
   limits: Pick<ExportConfig, 'maxFileBytes' | 'maxInflightBytes'>,
   stopReason: () => string | undefined,
+  abort?: AbortSignal,
 ): AsyncGenerator<{ job: PhotoJob; outcome: DownloadOutcome }> {
   const inflight = new Map<number, Promise<DownloadOutcome>>();
   let launched = 0;
@@ -609,7 +701,7 @@ async function* downloadInOrder(
         index,
         reason
           ? Promise.resolve({ skipped: reason })
-          : client.getBinaryLink(jobs[index]!.href, limits.maxFileBytes).catch((error: unknown) => ({
+          : client.getBinaryLink(jobs[index]!.href, limits.maxFileBytes, abort).catch((error: unknown) => ({
               error: error instanceof DownloadLinkError ? error.message : 'Download failed.',
             })),
       );

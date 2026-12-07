@@ -2,9 +2,11 @@ import { open, type FileHandle } from 'node:fs/promises';
 import * as zlib from 'node:zlib';
 
 /**
- * Minimal streaming ZIP writer: entries are appended to a file one by one,
- * so only the entry being written is held in memory, and the central
- * directory is written on finish(). No ZIP64: the archive, every entry and
+ * Minimal streaming ZIP writer: entries are appended one by one (to memory,
+ * a file or a sink such as a stream), so only the entry being written is
+ * held, and the central directory is written on finish(). Each entry is
+ * complete before its local header is written, so CRC and sizes are in the
+ * header and no data descriptors are needed. No ZIP64: the archive, every entry and
  * the entry count must stay below the classic ZIP limits, which the export
  * limits guarantee (see MAX_ZIP_BYTES and MAX_ZIP_ENTRIES).
  */
@@ -41,6 +43,7 @@ export class ZipWriter {
   private constructor(
     private readonly handle: FileHandle | undefined,
     modified: Date,
+    private readonly sink?: (chunk: Uint8Array) => Promise<void>,
   ) {
     ({ time: this.dosTime, date: this.dosDate } = dosDateTime(modified));
   }
@@ -56,6 +59,16 @@ export class ZipWriter {
    */
   static memory(modified: Date): ZipWriter {
     return new ZipWriter(undefined, modified);
+  }
+
+  /**
+   * Start an archive whose bytes go to `sink` as they are written (a stream to
+   * the person, say): nothing is kept here but the central directory records.
+   * The writer waits for each call of `sink`, so a sink that waits for its
+   * reader gives backpressure.
+   */
+  static toSink(modified: Date, sink: (chunk: Uint8Array) => Promise<void>): ZipWriter {
+    return new ZipWriter(undefined, modified, sink);
   }
 
   /** The complete archive built in memory, after finish(). */
@@ -156,6 +169,11 @@ export class ZipWriter {
   }
 
   private async write(data: Uint8Array): Promise<void> {
+    if (this.sink) {
+      await this.sink(data);
+      this.offset += data.byteLength;
+      return;
+    }
     if (!this.handle) {
       this.chunks.push(data);
       this.offset += data.byteLength;

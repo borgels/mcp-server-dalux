@@ -65,6 +65,8 @@ interface AttemptOptions {
   timeoutMs?: number;
   /** A signal of the caller's own instead of the per-attempt timeout (a stream that outlives the call). */
   signal?: AbortSignal;
+  /** A signal of the caller's own on top of the per-attempt timeout (the reader of a streamed export went away). */
+  abort?: AbortSignal;
 }
 
 /** A file streamed from Dalux: the body is read by the caller, never buffered here. */
@@ -227,10 +229,10 @@ export class DaluxClient {
    * access token, so the link must stay on the API origin and errors never
    * repeat it: they name only the HTTP status or the kind of failure.
    */
-  async getBinaryLink(href: string, maxBytes: number): Promise<{ bytes: Uint8Array; contentType: string }> {
+  async getBinaryLink(href: string, maxBytes: number, abort?: AbortSignal): Promise<{ bytes: Uint8Array; contentType: string }> {
     const url = this.assertDownloadLink(href);
     try {
-      return await this.download(url, maxBytes);
+      return await this.download(url, maxBytes, abort);
     } catch (error) {
       throw downloadLinkError(error);
     }
@@ -259,7 +261,7 @@ export class DaluxClient {
     return target.toString();
   }
 
-  private async download(url: string, maxBytes: number): Promise<{ bytes: Uint8Array; contentType: string }> {
+  private async download(url: string, maxBytes: number, abort?: AbortSignal): Promise<{ bytes: Uint8Array; contentType: string }> {
     const headers = this.headers();
 
     return this.execute('GET', url, { method: 'GET', headers }, async (first, signal) => {
@@ -279,7 +281,7 @@ export class DaluxClient {
         bytes,
         contentType: response.headers.get('content-type') ?? 'application/octet-stream',
       };
-    });
+    }, abort ? { abort } : {});
   }
 
   /**
@@ -551,7 +553,9 @@ export class DaluxClient {
       let delayMs: number | undefined;
       const release = await this.semaphore.acquire();
       try {
-        const signal = attemptOptions.signal ?? AbortSignal.timeout(timeoutMs);
+        if (attemptOptions.abort?.aborted) throw this.transportError(method, url, attemptOptions.abort.reason);
+        const timeout = attemptOptions.signal ?? AbortSignal.timeout(timeoutMs);
+        const signal = attemptOptions.abort ? AbortSignal.any([attemptOptions.abort, timeout]) : timeout;
         let response: Response | undefined;
         try {
           response = await this.fetchImpl(url, { ...init, redirect: 'manual', signal });

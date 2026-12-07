@@ -67,6 +67,8 @@ import { EXPORT_UNAVAILABLE_HOSTED_MESSAGE, EXPORT_UNAVAILABLE_MESSAGE, type Exp
 import { EXPORT_PATH_REFUSED, withheldResult } from '../fallbacks.js';
 import { exportWorkspace } from '../export/workspace.js';
 import { exportQualityPlans, parseSince } from '../export/quality-plans.js';
+import { acquireExportSlot } from '../export/concurrency.js';
+import { getExportLink, type ExportLinks } from '../export/links.js';
 import { formOverview, MAX_OVERVIEW_ROWS, qualityOverview, TASK_USAGES, taskOverview } from '../dalux/overviews.js';
 import {
   handoverOutputShape,
@@ -261,14 +263,16 @@ export interface ToolRuntime {
   exportTarget?: ExportTarget;
   /** An embedding host's file links (dalux_get_file_link). Without it that tool is refused. */
   fileLinks?: FileLinks;
+  /**
+   * An embedding host's export links: dalux_export_quality_plans then only returns a link, and the archive is built
+   * as a stream when the link is opened (the gateway's openExport). Goes before exportTarget.
+   */
+  exportLinks?: ExportLinks;
 }
 
 export function defaultToolRuntime(): ToolRuntime {
   return {};
 }
-
-/** Exports running in this process, across all server and gateway instances (DALUX_EXPORT_MAX_CONCURRENT). */
-let activeExports = 0;
 
 function defineTool<S extends z.ZodRawShape>(
   definition: Omit<DaluxToolDefinition<S>, 'inputSchema' | 'outputSchema'>,
@@ -508,7 +512,7 @@ export const DALUX_TOOLS: DaluxToolDefinition[] = [
     name: 'dalux_export_quality_plans',
     title: 'Export Inspection/Test Plans (Dalux Field)',
     description:
-      'Export the inspection and test plans of a project as one ZIP archive: index.json (plans, control points and their registrations with every answered field, status, created/modified by, location including drawing name and coordinates, coverage counts, and a list of anything that could not be exported), index.csv (one row per control point), registrations.csv (one row per registration), and the photos and other attachments of the registrations under photos/<planCode>/<registrationId>-<n>.<ext> (drawing snapshots as <registrationId>-location-<n>). The archive is not returned inline: the result holds a short-lived download link (HTTP deployments with a public URL) or a local file path. Use it to assemble QA or handover reports. Large projects can take minutes.',
+      'Export the inspection and test plans of a project as one ZIP archive: index.json (plans, control points and their registrations with every answered field, status, created/modified by, location including drawing name and coordinates, coverage counts, and a list of anything that could not be exported), index.csv (one row per control point), registrations.csv (one row per registration), and the photos and other attachments of the registrations under photos/<planCode>/<registrationId>-<n>.<ext> (drawing snapshots as <registrationId>-location-<n>). The archive is not returned inline: the result holds a short-lived download link (from the embedding host, or HTTP deployments with a public URL) or a local file path. Give a link to the person as it is. Use it to assemble QA or handover reports. Large projects can take minutes.',
     inputShape: {
       projectId: projectIdSchema,
       kind: z.enum(['inspection', 'test', 'all']).default('all').describe('Which plans to export (default all).'),
@@ -539,6 +543,10 @@ export const DALUX_TOOLS: DaluxToolDefinition[] = [
       link('fileDownload'),
     ],
     handler: async (client, input, runtime) => {
+      if (runtime.exportLinks) {
+        // Only a link: the archive is built as a stream when the link is opened (openExport), never stored.
+        return getExportLink(client, input, runtime.exportLinks, getExportLimits());
+      }
       const target = runtime.exportTarget;
       if (!target) {
         throw new Error(currentInstancePolicy() ? EXPORT_UNAVAILABLE_HOSTED_MESSAGE : EXPORT_UNAVAILABLE_MESSAGE);
@@ -549,12 +557,7 @@ export const DALUX_TOOLS: DaluxToolDefinition[] = [
       if (input.since !== undefined) {
         parseSince(input.since);
       }
-      if (activeExports >= config.maxConcurrent) {
-        throw new Error(
-          `${activeExports} export(s) are already running in this server process (limit ${config.maxConcurrent}, DALUX_EXPORT_MAX_CONCURRENT). Try again when they have finished.`,
-        );
-      }
-      activeExports += 1;
+      const release = acquireExportSlot(config.maxConcurrent);
       try {
         // The sink check on every local path before anything is created there.
         const refuses = (path: string) => leaksSecret(path, client.redactor);
@@ -592,7 +595,7 @@ export const DALUX_TOOLS: DaluxToolDefinition[] = [
               : 'The archive contents are described in index.json inside it.',
         };
       } finally {
-        activeExports -= 1;
+        release();
       }
     },
     auditDetails: result => {
@@ -604,9 +607,10 @@ export const DALUX_TOOLS: DaluxToolDefinition[] = [
       };
       return {
         ...(value.summary ?? {}),
-        sizeBytes: value.sizeBytes ?? 0,
+        // A link or a stream has no size or outcome yet: it is built when it is opened (or read).
+        ...(typeof value.sizeBytes === 'number' ? { sizeBytes: value.sizeBytes } : {}),
         delivery: value.delivery ?? 'unknown',
-        truncated: value.truncated === true,
+        ...(typeof value.truncated === 'boolean' ? { truncated: value.truncated } : {}),
       };
     },
   }),

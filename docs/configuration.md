@@ -48,7 +48,8 @@ Images are published to `ghcr.io/borgels/mcp-server-dalux`: `latest` and the com
 
 - **HTTP with `DALUX_PUBLIC_BASE_URL`:** a download link served by the same server (below).
 - **stdio:** the archive is kept in `DALUX_EXPORT_DIR` and the tool returns its path.
-- **`./gateway`:** the host's `exportDelivery` hook (see [embedding.md](embedding.md)).
+- **`./gateway` without storage:** the host's `exportLinks` hook. The tool only returns the host's link, and the archive is built as a stream while the person downloads it (`openExport`); nothing is written to disk (see [embedding.md](embedding.md)).
+- **`./gateway` with a file:** the host's `exportDelivery` hook gets the finished archive on disk.
 - **`DALUX_EXPORT_DELIVERY=file`:** opts HTTP and gateway mode into keeping the archive on the server disk and returning the path.
 
 | Variable | Default | Description |
@@ -67,7 +68,9 @@ Images are published to `ghcr.io/borgels/mcp-server-dalux`: `latest` and the com
 | `DALUX_EXPORT_TIMEOUT_MS` | `900000` (15 min) | Time budget per export, reading the lists included; lists and files not read by then are listed as failures. |
 | `DALUX_EXPORT_MAX_CONCURRENT` | `2` | Exports running at the same time per process. |
 
-Before an export starts, the server checks the stored-archive limits and that the file system has at least the archive cap plus 64 MB free. Peak memory of one export is about `max(DALUX_EXPORT_MAX_INFLIGHT_BYTES, DALUX_EXPORT_MAX_FILE_BYTES)` for photos, plus the project's plan, form and attachment lists and the index, which are held in memory (proportional to the project, typically a few MB).
+A streamed export (`openExport`) uses the same limits, except the stored-archive caps and the free-space check, which do not apply: nothing is stored. It downloads one file at a time, so its memory is about `DALUX_EXPORT_MAX_FILE_BYTES` plus the lists and the index. `DALUX_EXPORT_TIMEOUT_MS` counts from the opening, download time included: photos not written by then are skipped and the index ends the archive. A stream still open after twice that time (a reader that stopped reading) is stopped. It takes an export slot (`DALUX_EXPORT_MAX_CONCURRENT`) until it has ended or the reader has cancelled it.
+
+Before an export to disk starts, the server checks the stored-archive limits and that the file system has at least the archive cap plus 64 MB free. Peak memory of one export is about `max(DALUX_EXPORT_MAX_INFLIGHT_BYTES, DALUX_EXPORT_MAX_FILE_BYTES)` for photos, plus the project's plan, form and attachment lists and the index, which are held in memory (proportional to the project, typically a few MB).
 
 The archive holds `index.json` (plans → control points → registrations, each with every answered field, status, created/modified time and user, work package, location with building, level, room, drawing name and xyz/gps coordinates, plus coverage counts and a `failures` list), `index.csv` (one row per control point), `registrations.csv` (one row per registration) and `photos/<planCode>/<registrationId>-<n>.<ext>`, where `planCode` is the plan's kind and Dalux id (`test-<testPlanId>`), `registrationId` is the Dalux form id, and the paths are listed under each registration in `index.json`. File and folder names come from ids only, never from names. The index and CSV files are redacted of the API key before they are written, and a photo whose bytes contain the key is left out (listed in `failures`). Drawing snapshots from the form location are stored as `<registrationId>-location-<n>.<ext>`. File extensions are kept only for common photo, video, document and drawing types (jpg, jpeg, png, gif, webp, heic, heif, tif, tiff, bmp, pdf, mp4, mov, m4v, txt, csv, doc, docx, xls, xlsx, dwg, ifc); anything else is stored as `.bin` unless the content type is one of those. Plans are ordered by kind, name and id, control points by number, registrations by creation time. A file or list that cannot be read is recorded in `failures` instead of failing the export.
 

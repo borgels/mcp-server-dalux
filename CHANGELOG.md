@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.11.0
+
+- **Export without storage** (#68): a host that passes `exportLinks` to
+  `createDaluxGateway` can offer `export_quality_plans` without any file on
+  disk. The tool call checks the project and the filters and returns the
+  host's short-lived link, made from the export's parameters only
+  (`{ export: 'quality_plans', projectId, kind, plans?, since?,
+  includePhotos }`); no archive is built. When the link is opened, the host
+  calls the new `gateway.openExport(request, context)`, checked and audited
+  as a call of `export_quality_plans` (tool enabled, `allowedProjectIds`,
+  `actAs`). It reads the lists, builds the index and returns the ZIP archive
+  as a `ReadableStream` that is built while it is read: the photos are
+  downloaded one at a time and written into the archive as they arrive, with
+  backpressure from the reader, then the index and CSV files, then the
+  central directory. Each entry is complete before its header is written, so
+  no data descriptors are needed and no ZIP library is added. Nothing is
+  written to disk; memory is the lists, the index and one file.
+- The same limits apply as to an archive on disk (files, size per file and in
+  all, time), and the same key handling: the index and CSV files are redacted,
+  a photo that holds the key is left out, and every byte of the stream is
+  checked for the whole key before it is passed on, also across entries. A
+  failure after the first byte ends the stream with a fixed text, so the
+  person sees a failed download rather than an archive that looks complete.
+  Cancelling the stream aborts the download in flight, fetches nothing more
+  and frees the export slot; a stream nobody reads is stopped after twice
+  `DALUX_EXPORT_TIMEOUT_MS`.
+- `exportLinks` goes before `exportDelivery`. The disk-based deliveries
+  (stdio, `DALUX_PUBLIC_BASE_URL` links, `exportDelivery`,
+  `DALUX_EXPORT_DELIVERY=file`) are unchanged.
+- A plan filter that matches no plan is refused when the link is made (only
+  when every plan list could be read).
+
 ## 0.10.1
 
 - The standalone MCP server (stdio and HTTP) now redacts its key from
