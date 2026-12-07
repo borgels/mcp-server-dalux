@@ -14,6 +14,10 @@ import {
   type DaluxInstancePolicy,
 } from './dalux/policy.js';
 import { fileTarget, hostTarget, type ExportDelivery } from './export/delivery.js';
+import { ACT_AS_TEXTS, ActAsRefusedError, actAsRefusalInForm, normaliseActAs, type ActAs, type ActAsRefusal } from './act-as.js';
+import { refusalInForm, refusalOf, type DaluxRefusalReason } from './dalux/refusal.js';
+import { LicenseError } from './dalux/license.js';
+import { DaluxHttpError, documentedErrorCode } from './errors.js';
 import { FALLBACK_FILE_NAME, openFile as openDaluxFile, type FileLinks, type OpenedFile } from './dalux/file-links.js';
 import { isExactProjectId } from './dalux/project-ref.js';
 import { defaultExportDir, getExportConfig } from './export/config.js';
@@ -67,7 +71,7 @@ export interface GatewayToolDefinition {
 /**
  * Metadata about a failed call, on an error result whose cause is known: the HTTP status the upstream API answered
  * with, and the vendor's own request id when a response header gives one as a UUID or hex id. For a host that counts
- * failures without reading their text. Never the response body, the vendor's error code or message, or the input.
+ * failures without reading their text. Dalux's documented error code (a fixed vocabulary) when it gave one. Never the response body, the vendor's message, or the input.
  */
 export type GatewayFailure = FailureMetadata;
 
@@ -75,9 +79,20 @@ export interface GatewayToolResult {
   content: Array<{ type: 'text'; text: string }>;
   structuredContent?: GatewayJsonValue;
   isError?: boolean;
-  /** On an error result from the upstream API only: its HTTP status and request id (see GatewayFailure). */
+  /** On an error result from the upstream API only: its HTTP status, request id and documented error code (see GatewayFailure). */
   failure?: GatewayFailure;
+  /** On an error result only: the call was refused for this reason (src/dalux/refusal.ts). */
+  refused?: GatewayRefusal;
+  /** With refused `not_a_project_user`: how many projects' users could not be read. */
+  unreadableProjects?: number;
+  /** On an error result only: the call was not made, because the host's actAs was not usable (src/act-as.ts). */
+  actAsRefused?: ActAsRefusal;
 }
+
+export type GatewayRefusal = DaluxRefusalReason;
+export type { ActAs, ActAsRefusal } from './act-as.js';
+export { ACT_AS_REFUSALS } from './act-as.js';
+export { DALUX_REFUSAL_REASONS } from './dalux/refusal.js';
 
 export type GatewayCallContext = DaluxCallContext;
 
@@ -330,7 +345,18 @@ function buildDaluxGateway(options: DaluxGatewayOptions, apiKey: string) {
   // Every call in a scope of its own, with or without a host policy: a call made from inside another
   // instance's call (its audit sink, its fetch or its export hook) never runs under that instance's
   // policy, sink or redactor.
-  const underPolicy = <T>(work: () => T): T => runInCallScope(policy ? { policy, redactor } : { redactor }, work);
+  // The person in the call's context (actAs) goes into the same scope, so every check in the call sees it.
+  const underPolicy = <T>(work: () => T, actAs?: Readonly<ActAs>): T =>
+    runInCallScope({ ...(policy ? { policy } : {}), redactor, ...(actAs ? { actAs } : {}) }, work);
+  /** The host's actAs, checked; a malformed one refuses the call (never dropped, which would act as the key). */
+  const personOf = (context: GatewayCallContext | undefined): { actAs?: Readonly<ActAs>; invalid: boolean } => {
+    try {
+      const actAs = normaliseActAs((context as { actAs?: unknown } | undefined)?.actAs);
+      return { ...(actAs ? { actAs } : {}), invalid: false };
+    } catch {
+      return { invalid: true };
+    }
+  };
 
   return {
     /** Tools enabled on this instance (the policy's or DALUX_DISABLED_TOOLS' disabled tools are left out). */
@@ -343,8 +369,9 @@ function buildDaluxGateway(options: DaluxGatewayOptions, apiKey: string) {
       // Only a whole secret (as it is, URL-encoded or JSON-escaped) is matched here, never a piece of one: the
       // system's data is passed on as it came, and a text that only shares some characters with the key is ordinary
       // data. Pieces are redacted in audit records only (SecretRedactor.forRecords).
+      const person = personOf(context);
       return underPolicy(() =>
-        runCall(toolName, input, context).then(
+        (person.invalid ? Promise.resolve(actAsRefusedResult('invalid')) : runCall(toolName, input, context)).then(
           result => {
             // The whole finalisation inside the error boundary: anything that throws here (a value whose toJSON
             // throws, a value that cannot be copied) ends in the fixed withheld result.
@@ -363,7 +390,7 @@ function buildDaluxGateway(options: DaluxGatewayOptions, apiKey: string) {
           },
           () => withheldResult(),
         ),
-      );
+      person.actAs);
     },
     /**
      * Open one file revision as a stream, for a link made through fileLinks.
@@ -373,7 +400,9 @@ function buildDaluxGateway(options: DaluxGatewayOptions, apiKey: string) {
      * redacted and in the same form as callTool's.
      */
     openFile(file: GatewayFileRequest, context?: GatewayCallContext): Promise<GatewayOpenedFile> {
-      return underPolicy(() => openFileCall(file, context));
+      const person = personOf(context);
+      if (person.invalid) return Promise.resolve({ ok: false, result: actAsRefusedResult('invalid') });
+      return underPolicy(() => openFileCall(file, context), person.actAs);
     },
   };
 
@@ -419,7 +448,7 @@ function buildDaluxGateway(options: DaluxGatewayOptions, apiKey: string) {
         ...(opened.sizeBytes === undefined || leaksSecret(opened.sizeBytes, redactor) ? {} : { sizeBytes: opened.sizeBytes }),
       };
     } catch (error) {
-      return refused(errorResult(formatUnknownError(error, redactor), failureMetadata(error)));
+      return refused(errorFor(error, redactor));
     }
   }
 
@@ -455,7 +484,7 @@ function buildDaluxGateway(options: DaluxGatewayOptions, apiKey: string) {
       const text = tool.returnsDaluxContent ? `${tool.summary} ${UNTRUSTED_CONTENT_NOTE}` : tool.summary;
       return jsonResult(text, data);
     } catch (error) {
-      return errorResult(formatUnknownError(error, redactor), failureMetadata(error));
+      return errorFor(error, redactor);
     }
   }
 }
@@ -486,6 +515,35 @@ function withDataInText(result: GatewayToolResult): GatewayToolResult {
   };
 }
 
+/**
+ * The error result of a call that failed: our text, the failure metadata and, when the call was refused for a reason a
+ * host can read, that reason (`refused`). A refused license is `license` whether the server's pre-check or Dalux
+ * (E40301) refused it.
+ */
+function errorFor(error: unknown, redactor: Redactor): GatewayToolResult {
+  const result = errorResult(formatUnknownError(error, redactor), failureMetadata(error));
+  const refusal = refusalOf(error);
+  if (refusal) {
+    return { ...result, refused: refusal.reason, ...(refusal.unreadableProjects ? { unreadableProjects: refusal.unreadableProjects } : {}) };
+  }
+  if (licenseRefused(error)) return { ...result, refused: 'license' };
+  if (error instanceof ActAsRefusedError) return { ...result, actAsRefused: error.refusal };
+  return result;
+}
+
+function licenseRefused(error: unknown): boolean {
+  for (let depth = 0; depth < 4 && error instanceof Error; depth += 1) {
+    if (error instanceof LicenseError) return true;
+    if (error instanceof DaluxHttpError) return error.errorCode === 'E40301';
+    error = error.cause;
+  }
+  return false;
+}
+
+function actAsRefusedResult(refusal: ActAsRefusal): GatewayToolResult {
+  return { ...errorResult(ACT_AS_TEXTS[refusal]), actAsRefused: refusal };
+}
+
 function errorResult(text: string, failure?: GatewayFailure): GatewayToolResult {
   return {
     isError: true,
@@ -499,10 +557,27 @@ function errorResult(text: string, failure?: GatewayFailure): GatewayToolResult 
  * still in the form of one (redaction can have changed it). Anything else is dropped, never passed on.
  */
 function withFailureInForm(result: GatewayToolResult): GatewayToolResult {
-  const { failure, ...rest } = result;
+  const { failure, refused, unreadableProjects, actAsRefused, ...others } = result;
+  const rest: GatewayToolResult = others;
+  // The refusal fields only on an error result, and only with a value from their fixed vocabulary.
+  if (result.isError) {
+    const reason = refusalInForm(refused);
+    if (reason) {
+      rest.refused = reason;
+      if (reason === 'not_a_project_user' && Number.isSafeInteger(unreadableProjects) && (unreadableProjects as number) > 0) {
+        rest.unreadableProjects = unreadableProjects;
+      }
+    }
+    const personRefusal = actAsRefusalInForm(actAsRefused);
+    if (personRefusal) rest.actAsRefused = personRefusal;
+  }
   if (!result.isError || failure === undefined || failure === null || typeof failure !== 'object') return rest;
   const status = failure.httpStatus;
   if (typeof status !== 'number' || !Number.isInteger(status) || status < 100 || status > 599) return rest;
   const requestId = vendorRequestId(failure.requestId);
-  return { ...rest, failure: requestId === undefined ? { httpStatus: status } : { httpStatus: status, requestId } };
+  const errorCode = documentedErrorCode(failure.errorCode);
+  return {
+    ...rest,
+    failure: { httpStatus: status, ...(requestId === undefined ? {} : { requestId }), ...(errorCode === undefined ? {} : { errorCode }) },
+  };
 }

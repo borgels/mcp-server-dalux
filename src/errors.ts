@@ -374,13 +374,23 @@ export function requestIdFrom(headers: Headers, names: readonly string[] = REQUE
 
 /**
  * Metadata about a failed call, for a host that counts failures: the HTTP status the upstream API answered with
- * and its request id. Never the response body, the vendor's error code or message, or the input.
+ * and its request id. Dalux's documented error code (a fixed vocabulary) when it gave one. Never the response body, the vendor's message, or the input.
  */
 export interface FailureMetadata {
   /** The HTTP status of the upstream API's answer (100-599). */
   httpStatus: number;
   /** The vendor's own id for the request, as a UUID or hex id only. */
   requestId?: string;
+  /**
+   * One of Dalux's documented error codes (Getting Started 2.0: E40001-E40005, E40101, E40301, E40401, E40402,
+   * E50001), when Dalux gave one. A fixed vocabulary: never any other text from the answer.
+   */
+  errorCode?: string;
+}
+
+/** A documented Dalux error code, or undefined. */
+export function documentedErrorCode(value: unknown): string | undefined {
+  return typeof value === 'string' && Object.hasOwn(ERROR_CODE_HINTS, value) ? value : undefined;
 }
 
 /**
@@ -418,7 +428,12 @@ function metadataOf(error: DaluxHttpError | UpstreamRedirectError): FailureMetad
   const status = error.status;
   if (!Number.isInteger(status) || status < 100 || status > 599) return undefined;
   const requestId = vendorRequestId(error.requestId);
-  return requestId === undefined ? { httpStatus: status } : { httpStatus: status, requestId };
+  const errorCode = error instanceof DaluxHttpError ? documentedErrorCode(error.errorCode) : undefined;
+  return {
+    httpStatus: status,
+    ...(requestId === undefined ? {} : { requestId }),
+    ...(errorCode === undefined ? {} : { errorCode }),
+  };
 }
 
 /** The whole text of an HTTP error: status, a documented code with our hint, and a parsed Retry-After. */

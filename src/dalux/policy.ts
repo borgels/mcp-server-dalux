@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { ConfigError } from '../config-env.js';
 import type { SecretRedactor } from '../errors.js';
+import type { ActAs } from '../act-as.js';
 
 /**
  * Server-side guards that apply to every tool call, regardless of whether
@@ -57,6 +58,12 @@ export interface DaluxInstancePolicy {
   /** The Box Pro pre-check before an upload. Default true. */
   licensePrecheck?: boolean;
   /**
+   * What a call with `actAs` in its context may reach: `own` (default), only the projects where the person is a user
+   * with their email in Dalux; `all`, every project the key sees (the person's own user id is still given where it
+   * is known). allowedProjectIds applies on top in both.
+   */
+  actAsProjects?: 'own' | 'all';
+  /**
    * Receives every audit record of this instance's calls, instead of
    * DALUX_AUDIT_LOG. Without it the instance writes no audit records. A write
    * tool runs only if its start record was accepted, so a sink that throws
@@ -73,13 +80,18 @@ export interface ResolvedDaluxPolicy {
   readonly allowProjectCreate: boolean;
   readonly allowedAdminEmailDomains?: readonly string[];
   readonly licensePrecheck: boolean;
+  readonly actAsProjects: 'own' | 'all';
   readonly audit?: DaluxAuditSink;
 }
 
-/** What one gateway call runs under: the host's policy (none: the environment applies) and the instance's redactor. */
+/**
+ * What one gateway call runs under: the host's policy (none: the environment applies), the instance's redactor and
+ * the person the host says the call is for (src/act-as.ts).
+ */
 export interface CallScope {
   readonly policy?: ResolvedDaluxPolicy;
   readonly redactor?: SecretRedactor;
+  readonly actAs?: Readonly<ActAs>;
 }
 
 const callScope = new AsyncLocalStorage<CallScope>();
@@ -114,6 +126,9 @@ export function resolveInstancePolicy(policy: DaluxInstancePolicy): ResolvedDalu
   optionalBoolean(policy, 'enableWrites');
   optionalBoolean(policy, 'allowProjectCreate');
   optionalBoolean(policy, 'licensePrecheck');
+  if (policy.actAsProjects !== undefined && policy.actAsProjects !== 'own' && policy.actAsProjects !== 'all') {
+    throw new ConfigError('policy.actAsProjects must be "own" or "all"');
+  }
   if (policy.audit !== undefined && typeof policy.audit !== 'function') {
     throw new ConfigError('policy.audit must be a function');
   }
@@ -140,6 +155,7 @@ export function resolveInstancePolicy(policy: DaluxInstancePolicy): ResolvedDalu
     allowProjectCreate: policy.allowProjectCreate === true,
     ...(domains ? { allowedAdminEmailDomains: Object.freeze(domains) } : {}),
     licensePrecheck: policy.licensePrecheck !== false,
+    actAsProjects: policy.actAsProjects ?? 'own',
     ...(policy.audit ? { audit: policy.audit } : {}),
   });
 }
@@ -156,6 +172,16 @@ export function runInCallScope<T>(scope: CallScope, work: () => T): T {
 /** The host's policy of the call in progress, or undefined (the environment applies). */
 export function currentInstancePolicy(): ResolvedDaluxPolicy | undefined {
   return callScope.getStore()?.policy;
+}
+
+/** The person the call in progress is for, as the host gave it (gateway calls only). */
+export function currentActAs(): Readonly<ActAs> | undefined {
+  return callScope.getStore()?.actAs;
+}
+
+/** Whether the call in progress is held to the person's own projects. */
+export function heldToOwnProjects(): boolean {
+  return currentActAs() !== undefined && (currentInstancePolicy()?.actAsProjects ?? 'own') === 'own';
 }
 
 /** The redactor of the instance whose call is in progress, if any. */
@@ -205,6 +231,8 @@ export function assertWritesEnabled(action: string): void {
 export interface DaluxPolicyDecision {
   allowed: boolean;
   reason: string;
+  /** A refusal a host can read without the text (src/dalux/refusal.ts). */
+  refusal?: 'project_not_allowed';
 }
 
 export const READ_TOOLS: ReadonlySet<string> = new Set([
@@ -341,7 +369,7 @@ export function checkInputPolicy(toolName: string, input: unknown): DaluxPolicyD
     if (value.projectId !== undefined) {
       const projectId = String(value.projectId).trim();
       if (!allowedProjects.has(projectId)) {
-        return deny(`project ${projectId} is not in ${setting('DALUX_ALLOWED_PROJECT_IDS', 'allowedProjectIds')} on this instance (${toolName})`);
+        return denyProject(`project ${projectId} is not in ${setting('DALUX_ALLOWED_PROJECT_IDS', 'allowedProjectIds')} on this instance (${toolName})`);
       }
     }
 
@@ -351,7 +379,7 @@ export function checkInputPolicy(toolName: string, input: unknown): DaluxPolicyD
       const requested = value.projectId === undefined ? undefined : String(value.projectId).trim();
       const outside = !allowedProjects.has(linkProject ?? '') || (requested !== undefined && linkProject !== requested);
       if (linkProject !== undefined && outside) {
-        return deny(`pageLink points at a project outside the request or ${setting('DALUX_ALLOWED_PROJECT_IDS', 'allowedProjectIds')} (${toolName})`);
+        return denyProject(`pageLink points at a project outside the request or ${setting('DALUX_ALLOWED_PROJECT_IDS', 'allowedProjectIds')} (${toolName})`);
       }
     }
 
@@ -386,6 +414,10 @@ function projectCreateAllowed(): boolean {
 function adminEmailDomains(): readonly string[] | undefined {
   const hosted = currentInstancePolicy();
   return hosted ? hosted.allowedAdminEmailDomains : envList('DALUX_ALLOWED_ADMIN_EMAIL_DOMAINS');
+}
+
+function denyProject(reason: string): DaluxPolicyDecision {
+  return { allowed: false, reason, refusal: 'project_not_allowed' };
 }
 
 function deny(reason: string): DaluxPolicyDecision {
