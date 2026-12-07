@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.8.1
+
+- **Overviews for charts** (#88): an AI app can draw the course of a project
+  without adding up rows itself.
+  - `task_overview`: `closedAt` per task (when it got its present closed
+    status, from the change feed; cleared when reopened);
+    `counts.openByWorkpackageId`; `byCompany: true` adds
+    `responsibleCompany` (`companyId`, `name`) per row and
+    `counts.openByResponsibleCompany`, read from the project's users and
+    companies (two more lists, only when asked); `trend: 'week' | 'month'`
+    adds `trend[]` with `period` (`2026-W47`, `2026-11`), `from`, `until`,
+    `opened`, `closed` and `openAtEnd`, over the tasks that match the filters
+    other than state and period. since/until set the periods (whole weeks
+    from Monday, or months, in `timeZone`, default UTC); without since the
+    last 8 weeks or 6 months, at most 26 periods.
+  - `form_overview`: `trend: 'week' | 'month'` adds `trend[]` with `forms`
+    and `byTemplate` per period.
+- The corpus of our own texts (`src/fixed-corpus.generated.ts`) also holds the
+  property names of object literals, since they become field names in
+  answers (`httpStatus`).
+
 ## 0.8.0
 
 - **Act for the person (`actAs`)** (#60), as in the shared server template

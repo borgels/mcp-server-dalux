@@ -571,7 +571,7 @@ export const DALUX_TOOLS: DaluxToolDefinition[] = [
     name: 'dalux_task_overview',
     title: 'Task Overview (Dalux Field)',
     description:
-      'The state of every task, defect (mangel), approval, safety issue, safety observation and good practice on a project in one answer: open or closed, Dalux status, responsible user, assigned role, work package, type, location and last change, with counts by status, type, usage and open per responsible user. Dalux gives status and responsible user only in its change feed, so this reads the task list and the change feed and keeps the latest value per task. Filters: state (open/closed/any), usage, typeId, responsibleUserId, createdByUserId, workpackageId, and a period (since/until on the last change or the creation date). Open tasks come first, longest waiting on top; closed tasks last, newest on top. Use it for "which defects are open", "what is waiting on the subcontractor" or "my open tasks" (responsibleUserId or createdByUserId: a user id from dalux_list_project_users, or "me" when the host says who the person is).',
+      'The state of every task, defect (mangel), approval, safety issue, safety observation and good practice on a project in one answer: open or closed, Dalux status, responsible user, assigned role, work package, type, location, last change and when it was closed, with counts by status, type, usage and open per responsible user and per work package; with byCompany also open per responsible company, and with trend the tasks opened, closed and open per week or month. Dalux gives status and responsible user only in its change feed, so this reads the task list and the change feed and keeps the latest value per task. Filters: state (open/closed/any), usage, typeId, responsibleUserId, createdByUserId, workpackageId, and a period (since/until on the last change or the creation date). Open tasks come first, longest waiting on top; closed tasks last, newest on top. Use it for "which defects are open", "what is waiting on the subcontractor" or "my open tasks" (responsibleUserId or createdByUserId: a user id from dalux_list_project_users, or "me" when the host says who the person is).',
     inputShape: {
       projectId: projectIdSchema,
       state: z.enum(['open', 'closed', 'any']).default('open').describe('open (default): not closed; closed; any.'),
@@ -587,6 +587,18 @@ export const DALUX_TOOLS: DaluxToolDefinition[] = [
         .default('lastChange')
         .describe('Which date since/until look at: the last change (default; for example closed this week) or when the task was created.'),
       timeZone: timeZoneSchema,
+      byCompany: z
+        .boolean()
+        .optional()
+        .describe(
+          'Add the responsible user’s company (name from the project companies) to each row and counts.openByResponsibleCompany. Reads the project’s users and companies.',
+        ),
+      trend: z
+        .enum(['week', 'month'])
+        .optional()
+        .describe(
+          'Add trend: per week (Monday) or month in timeZone (default UTC) the tasks opened, closed and open at its end, for drawing the course over time. Counts every task matching the filters other than state and period. since/until set the periods (whole weeks or months); without since the last 8 weeks or 6 months, at most 26 periods.',
+        ),
       limit: z
         .number()
         .int()
@@ -598,7 +610,12 @@ export const DALUX_TOOLS: DaluxToolDefinition[] = [
     annotations: READ_TOOL_ANNOTATIONS,
     returnsDaluxContent: true,
     summary: 'Made a task overview.',
-    upstream: [read('/5.2/projects/{projectId}/tasks'), read('/2.3/projects/{projectId}/tasks/changes')],
+    upstream: [
+      read('/5.2/projects/{projectId}/tasks'),
+      read('/2.3/projects/{projectId}/tasks/changes'),
+      read('/1.2/projects/{projectId}/users'),
+      read('/3.1/projects/{projectId}/companies'),
+    ],
     handler: async (client, input) => taskOverview(client, input),
     auditDetails: result => {
       const counts = (result as { counts?: { tasks?: number; open?: number } } | undefined)?.counts;
@@ -628,7 +645,7 @@ export const DALUX_TOOLS: DaluxToolDefinition[] = [
     name: 'dalux_form_overview',
     title: 'Form Overview (Dalux Field)',
     description:
-      'The forms and checklists on a project in one answer (for example APV, safety rounds, KS checklists and site supervision): counts by status and by template, and the forms newest first with template, status, work package, creator and dates. Filters: since and until (created in that period), template (exact name, case-insensitive), status, createdByUserId, workpackageId. Use it for "how many safety rounds this month" or "which checklists are still open"; dalux_get_form gives the answered fields of one form.',
+      'The forms and checklists on a project in one answer (for example APV, safety rounds, KS checklists and site supervision): counts by status and by template, and the forms newest first with template, status, work package, creator and dates. Filters: since and until (created in that period), template (exact name, case-insensitive), status, createdByUserId, workpackageId. With trend: forms created per week or month by template. Use it for "how many safety rounds this month" or "which checklists are still open"; dalux_get_form gives the answered fields of one form.',
     inputShape: {
       projectId: projectIdSchema,
       since: z
@@ -643,6 +660,12 @@ export const DALUX_TOOLS: DaluxToolDefinition[] = [
       status: z.string().trim().min(1).max(100).optional().describe('Only forms with this status (as Dalux gives it).'),
       createdByUserId: idSchema.optional().describe(ME_DESCRIPTION('Only forms created by this project user')),
       workpackageId: idSchema.optional(),
+      trend: z
+        .enum(['week', 'month'])
+        .optional()
+        .describe(
+          'Add trend: the forms created per week (Monday) or month in timeZone (default UTC), by template, for drawing the course over time. since/until set the periods; without since the last 8 weeks or 6 months, at most 26 periods.',
+        ),
       limit: z
         .number()
         .int()

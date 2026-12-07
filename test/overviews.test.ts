@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { DaluxClient } from '../src/dalux/client.js';
-import { formOverview, qualityOverview, taskOverview, taskState } from '../src/dalux/overviews.js';
+import { formOverview, qualityOverview, taskOverview, taskState, trendPeriods } from '../src/dalux/overviews.js';
 import { BASE, gateway, stubFetch, type Stub } from './helpers.js';
 
 // Invented data in the shapes the Dalux Build API 4.15 returns.
@@ -136,6 +136,90 @@ describe('task overview', () => {
     expect(result.counts).toMatchObject({ tasks: 4, unknown: 4 });
   });
 
+  it('gives the responsible company per row and counts open tasks per company and work package', async () => {
+    const routes = {
+      ...TASKS,
+      [`${BASE}/1.2/projects/${P}/users`]: {
+        body: { ...self(`/1.2/projects/${P}/users`), items: [{ data: { userId: 'u3', companyId: 'c1' } }, { data: { userId: 'u4', companyId: 'c2' } }, { data: { userId: 'u1', companyId: 'c1' } }] },
+      },
+      [`${BASE}/3.1/projects/${P}/companies`]: {
+        body: { ...self(`/3.1/projects/${P}/companies`), items: [{ data: { companyId: 'c1', name: 'Kragh Tømrer' } }, { data: { companyId: 'c2', name: 'Fjord El' } }] },
+      },
+    };
+    const result = await taskOverview(client(routes), { projectId: P, byCompany: true });
+    expect(result.counts.openByResponsibleCompany).toEqual({ 'Fjord El': 1, 'Kragh Tømrer': 1 });
+    expect(result.counts.openByWorkpackageId).toEqual({ wp1: 1, wp2: 1 });
+    expect(result.tasks.find(row => row.taskId === 't1')?.responsibleCompany).toEqual({ companyId: 'c1', name: 'Kragh Tømrer' });
+    // Without byCompany the users and companies are not read.
+    const plain = await taskOverview(client(TASKS), { projectId: P });
+    expect(plain.counts).not.toHaveProperty('openByResponsibleCompany');
+    expect(plain.tasks[0]).not.toHaveProperty('responsibleCompany');
+  });
+
+  it('says when a task was closed, and forgets it when the task is reopened', async () => {
+    const changes = TASKS[`${BASE}/2.3/projects/${P}/tasks/changes`]!.body as { items: unknown[] };
+    const routes = {
+      ...TASKS,
+      [`${BASE}/2.3/projects/${P}/tasks/changes`]: {
+        body: {
+          ...changes,
+          items: [
+            ...changes.items,
+            { taskId: 't3', timestamp: '2026-10-06T08:00:00Z', action: 'complete', fields: { status: 'closed' } },
+            { taskId: 't3', timestamp: '2026-10-07T08:00:00Z', action: 'reopen', fields: { status: 'Open' } },
+            // A later closed status after a closed one keeps the first time.
+            { taskId: 't2', timestamp: '2026-10-08T08:00:00Z', action: 'edit', fields: { status: 'Approved closed' } },
+          ],
+        },
+      },
+    };
+    const result = await taskOverview(client(routes), { projectId: P, state: 'any' });
+    const row = (id: string) => result.tasks.find(r => r.taskId === id)!;
+    expect(row('t2').closedAt).toBe('2026-10-05T08:00:00Z');
+    expect(row('t3')).toMatchObject({ state: 'open', closedAt: null });
+    expect(row('t1').closedAt).toBeNull();
+  });
+
+  it('draws the course per week: opened, closed and open at the end, over the filters but state and period', async () => {
+    const result = await taskOverview(client(TASKS), { projectId: P, trend: 'week', since: '2026-09-28', until: '2026-10-12' });
+    // t1-t4 created 1-4 October (week 40); t2 closed 5 October (week 41); t4 has no changes (unknown).
+    expect(result.trend).toEqual([
+      { period: '2026-W40', from: '2026-09-28', until: '2026-10-05', opened: 4, closed: 0, openAtEnd: 3 },
+      { period: '2026-W41', from: '2026-10-05', until: '2026-10-12', opened: 0, closed: 1, openAtEnd: 2 },
+    ]);
+    expect(result.note).toContain('trend counts every task');
+    const safety = await taskOverview(client(TASKS), { projectId: P, trend: 'month', usage: 'SafetyIssue', since: '2026-10-01', until: '2026-11-01' });
+    expect(safety.trend).toEqual([{ period: '2026-10', from: '2026-10-01', until: '2026-11-01', opened: 1, closed: 0, openAtEnd: 1 }]);
+    await expect(taskOverview(client(TASKS), { projectId: P, trend: 'week', since: '2025-01-01', until: '2026-01-01' })).rejects.toThrow('at most 26 periods');
+  });
+
+  it('says so when the trend starts after today, and says how openAtEnd is counted', async () => {
+    const result = await taskOverview(client(TASKS), { projectId: P, trend: 'week', since: '2099-01-05', until: '2099-01-19' });
+    expect(result.trend?.map(p => p.opened)).toEqual([0, 0]);
+    expect(result.note).toContain('since is after today');
+    expect(result.note).toContain('present status');
+    const forms = await formOverview(client(FORMS), { projectId: P, trend: 'month', since: '2099-01-01', until: '2099-02-01' });
+    expect(forms.note).toContain('since is after today');
+    expect((await taskOverview(client(TASKS), { projectId: P, trend: 'week', since: '2026-09-28', until: '2026-10-12' })).note).not.toContain('since is after today');
+  });
+
+  it('gives the last eight weeks when no period is given', () => {
+    const periods = trendPeriods('week', {}, Date.parse('2026-12-07T10:00:00Z'));
+    expect(periods).toHaveLength(8);
+    expect(periods[0]).toMatchObject({ period: '2026-W43', from: '2026-10-19' });
+    expect(periods[7]).toMatchObject({ period: '2026-W50', from: '2026-12-07', until: '2026-12-14' });
+    expect(trendPeriods('month', {}, Date.parse('2026-12-07T10:00:00Z')).map(p => p.period)).toEqual(['2026-07', '2026-08', '2026-09', '2026-10', '2026-11', '2026-12']);
+    expect(trendPeriods('week', { from: Date.parse('2026-12-31'), to: Date.parse('2027-01-11') }).map(p => p.period)).toEqual(['2026-W53', '2027-W01']);
+    // In Copenhagen a week starts at Monday midnight local time (23:00 UTC on Sunday in winter, 22:00 in summer).
+    const cph = trendPeriods('week', { from: Date.parse('2026-11-01T23:00:00Z'), to: Date.parse('2026-11-15T23:00:00Z') }, 0, 'Europe/Copenhagen');
+    expect(cph.map(p => [p.period, p.from, new Date(p.start).toISOString()])).toEqual([
+      ['2026-W45', '2026-11-02', '2026-11-01T23:00:00.000Z'],
+      ['2026-W46', '2026-11-09', '2026-11-08T23:00:00.000Z'],
+    ]);
+    const summer = trendPeriods('month', { from: Date.parse('2026-06-30T22:00:00Z'), to: Date.parse('2026-07-31T22:00:00Z') }, 0, 'Europe/Copenhagen');
+    expect(summer.map(p => [p.period, new Date(p.start).toISOString(), new Date(p.end).toISOString()])).toEqual([['2026-07', '2026-06-30T22:00:00.000Z', '2026-07-31T22:00:00.000Z']]);
+  });
+
   it('reads Dalux status names as open or closed', () => {
     expect(taskState('Open')).toBe('open');
     expect(taskState('Reported ready')).toBe('open');
@@ -205,6 +289,15 @@ describe('form overview', () => {
     const result = await formOverview(client(FORMS), { projectId: P });
     expect(result.counts).toEqual({ forms: 3, byStatus: { closed: 2, open: 1 }, byTemplate: { APV: { closed: 1, open: 1 }, Sikkerhedsrunde: { closed: 1 } } });
     expect(result.forms.map(form => form.formId)).toEqual(['f3', 'f1', 'f2']);
+  });
+
+  it('counts the forms created per month by template, over the filters but the period', async () => {
+    const result = await formOverview(client(FORMS), { projectId: P, trend: 'month', since: '2026-10-01', until: '2026-12-01', status: 'closed' });
+    expect(result.trend).toEqual([
+      { period: '2026-10', from: '2026-10-01', until: '2026-11-01', forms: 1, byTemplate: { APV: 1 } },
+      { period: '2026-11', from: '2026-11-01', until: '2026-12-01', forms: 1, byTemplate: { Sikkerhedsrunde: 1 } },
+    ]);
+    expect((await formOverview(client(FORMS), { projectId: P })).trend).toBeUndefined();
   });
 
   it('filters on date, template, status and creator', async () => {

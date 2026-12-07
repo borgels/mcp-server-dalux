@@ -101,6 +101,10 @@ export interface TaskOverviewInput {
   periodOf?: 'lastChange' | 'created';
   /** The IANA time zone a date (YYYY-MM-DD) in since/until is counted in; default UTC. */
   timeZone?: string;
+  /** Add the responsible user's company to each row and count open tasks per company (reads the project's users and companies). */
+  byCompany?: boolean;
+  /** Add opened, closed and open-at-end counts per week or month (see `trend` in the answer). */
+  trend?: TrendUnit;
   limit?: number;
 }
 
@@ -176,6 +180,91 @@ function inPeriod(date: string | null, bounds: { from?: number; to?: number }): 
   return (bounds.from === undefined || time >= bounds.from) && (bounds.to === undefined || time < bounds.to);
 }
 
+// ---------------------------------------------------------------- trends
+
+export type TrendUnit = 'week' | 'month';
+/** Periods in a trend at most. */
+export const MAX_TREND_PERIODS = 26;
+/** Periods in a trend when no since is given: the last eight weeks or six months, the current one included. */
+const DEFAULT_TREND_PERIODS: Record<TrendUnit, number> = { week: 8, month: 6 };
+const DAY = 24 * 60 * 60 * 1000;
+
+/** The start of the week (Monday) or month a time falls in, read as wall time (UTC fields; local in a trend). */
+function periodStart(time: number, unit: TrendUnit): number {
+  const d = new Date(time);
+  if (unit === 'month') return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1);
+  const midnight = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
+  return midnight - ((d.getUTCDay() + 6) % 7) * DAY;
+}
+
+function nextPeriod(start: number, unit: TrendUnit): number {
+  if (unit === 'week') return start + 7 * DAY;
+  const d = new Date(start);
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1);
+}
+
+/** "2026-W47" (ISO week) or "2026-11". */
+function periodLabel(start: number, unit: TrendUnit): string {
+  const d = new Date(start);
+  if (unit === 'month') return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+  const thursday = new Date(start + 3 * DAY);
+  const year = thursday.getUTCFullYear();
+  const week = Math.floor((thursday.getTime() - Date.UTC(year, 0, 1)) / (7 * DAY)) + 1;
+  return `${year}-W${String(week).padStart(2, '0')}`;
+}
+
+const isoDay = (time: number) => new Date(time).toISOString().slice(0, 10);
+
+export interface TrendPeriod {
+  period: string;
+  /** First day of the period, a local date in the trend's timeZone. */
+  from: string;
+  /** First day after the period, a local date in the trend's timeZone. */
+  until: string;
+}
+
+/** Said with a trend whose since is after now: the periods from today on have nothing in them yet. */
+export function futureTrendNote(bounds: { from?: number }, now = Date.now()): string | undefined {
+  return bounds.from !== undefined && bounds.from > now
+    ? 'since is after today: the trend starts in the future, so its periods hold nothing yet.'
+    : undefined;
+}
+
+/**
+ * The whole weeks or months of a trend, counted in `timeZone` (default UTC): from the period `since` falls in up to the
+ * one before `until` (or the current one), at most MAX_TREND_PERIODS. Without since: the last eight weeks or six months.
+ * `from` and `until` are the local first days; `start` and `end` the instants they begin.
+ */
+export function trendPeriods(
+  unit: TrendUnit,
+  bounds: { from?: number; to?: number },
+  now = Date.now(),
+  timeZone = 'UTC',
+): Array<TrendPeriod & { start: number; end: number }> {
+  const zone = checkedTimeZone(timeZone);
+  // Local wall time as if it were UTC, and back: the same two steps as a date bound (boundTime).
+  const toLocal = (time: number) => time + zoneOffset(time, zone);
+  const toInstant = (local: number) => local - zoneOffset(local - zoneOffset(local, zone), zone);
+  const last = periodStart(toLocal(bounds.to === undefined ? now : bounds.to - 1), unit);
+  let first = bounds.from === undefined ? last : periodStart(toLocal(bounds.from), unit);
+  if (bounds.from === undefined) for (let i = 1; i < DEFAULT_TREND_PERIODS[unit]; i += 1) first = periodStart(first - 1, unit);
+  const periods: Array<TrendPeriod & { start: number; end: number }> = [];
+  for (let local = first; local <= last; local = nextPeriod(local, unit)) {
+    if (periods.length === MAX_TREND_PERIODS) {
+      throw new Error(`A trend has at most ${MAX_TREND_PERIODS} periods: choose a later since or a longer unit.`);
+    }
+    const next = nextPeriod(local, unit);
+    periods.push({ period: periodLabel(local, unit), from: isoDay(local), until: isoDay(next), start: toInstant(local), end: toInstant(next) });
+  }
+  return periods;
+}
+
+function timeOf(value: string | null): number | undefined {
+  if (value === null) return undefined;
+  const time = Date.parse(value);
+  return Number.isNaN(time) ? undefined : time;
+}
+
 export interface TaskOverviewRow {
   taskId: string;
   number: string | null;
@@ -191,6 +280,10 @@ export interface TaskOverviewRow {
   createdByUserId: string | null;
   created: string | null;
   lastChange: string | null;
+  /** When the task got its present closed status; null while it is open or unknown. */
+  closedAt: string | null;
+  /** With byCompany: the company of the responsible user, by Dalux's project companies. */
+  responsibleCompany?: { companyId: string | null; name: string | null };
   location: { building: string | null; level: string | null; drawing: string | null };
 }
 
@@ -206,6 +299,7 @@ interface TaskFields {
   assignedToRole?: string;
   workpackageId?: string;
   lastChange?: string;
+  closedAt?: string;
 }
 
 /** The latest value of each field per task, from the change feed (read in Dalux's order, oldest first). */
@@ -223,7 +317,13 @@ function foldChanges(changes: unknown[]): Map<string, TaskFields> {
     const state = byTask.get(taskId) ?? {};
     const fields = record(change.fields);
     const status = text(fields.status);
-    if (status !== undefined) state.status = status;
+    if (status !== undefined) {
+      const wasClosed = taskState(state.status ?? null) === 'closed';
+      const isClosed = taskState(status) === 'closed';
+      if (isClosed && !wasClosed) state.closedAt = text(change.timestamp);
+      if (!isClosed) state.closedAt = undefined;
+      state.status = status;
+    }
     if ('currentResponsible' in fields) state.responsibleUserId = text(record(fields.currentResponsible).userId);
     if ('assignedTo' in fields) state.assignedToRole = text(record(fields.assignedTo).roleName);
     const workpackageId = text(fields.workpackageId);
@@ -253,6 +353,7 @@ function taskRow(task: Json, fields: TaskFields | undefined): TaskOverviewRow {
     createdByUserId: text(record(task.createdBy).userId) ?? null,
     created: text(task.created) ?? null,
     lastChange: fields?.lastChange ?? null,
+    closedAt: taskState(status) === 'closed' ? (fields?.closedAt ?? null) : null,
     location: {
       building: text(record(location.building).name) ?? null,
       level: text(record(location.level).name) ?? null,
@@ -281,28 +382,86 @@ export async function taskOverview(client: DaluxClient, input: TaskOverviewInput
     .filter(task => task.deleted !== true)
     .map(task => taskRow(task, fields.get(text(task.taskId) ?? '')));
 
+  let companiesComplete = true;
+  if (input.byCompany) {
+    const users = await fetchPages(client, `/1.2/projects/${project}/users`, { maxPages: OVERVIEW_MAX_PAGES });
+    const companies = await fetchPages(client, `/3.1/projects/${project}/companies`, { maxPages: OVERVIEW_MAX_PAGES });
+    companiesComplete = readToEnd(users) && readToEnd(companies);
+    const companyOfUser = new Map<string, string>();
+    for (const user of latestById(users.items, 'userId')) {
+      const userId = text(user.userId);
+      const companyId = text(user.companyId);
+      if (userId !== undefined && companyId !== undefined) companyOfUser.set(userId, companyId);
+    }
+    const companyName = new Map<string, string>();
+    for (const company of latestById(companies.items, 'companyId')) {
+      const companyId = text(company.companyId);
+      const name = text(company.name);
+      if (companyId !== undefined && name !== undefined) companyName.set(companyId, name);
+    }
+    for (const row of all) {
+      const companyId = row.responsibleUserId === null ? undefined : companyOfUser.get(row.responsibleUserId);
+      row.responsibleCompany = {
+        companyId: companyId ?? null,
+        name: companyId === undefined ? null : (companyName.get(companyId) ?? null),
+      };
+    }
+  }
+
   const state = input.state ?? 'open';
-  const wanted = all.filter(
+  // Every filter but state and period: the tasks a trend counts.
+  const matching = all.filter(
     row =>
-      (state === 'any' || row.state === state) &&
       (input.usage === undefined || row.usage?.toLowerCase() === input.usage.toLowerCase()) &&
       (input.responsibleUserId === undefined || row.responsibleUserId === input.responsibleUserId) &&
       (input.createdByUserId === undefined || row.createdByUserId === input.createdByUserId) &&
-      (input.workpackageId === undefined || row.workpackageId === input.workpackageId) &&
+      (input.workpackageId === undefined || row.workpackageId === input.workpackageId),
+  );
+  const wanted = matching.filter(
+    row =>
+      (state === 'any' || row.state === state) &&
       inPeriod(input.periodOf === 'created' ? row.created : (row.lastChange ?? row.created), bounds),
   );
+
+  const trend = input.trend
+    ? trendPeriods(input.trend, bounds, Date.now(), input.timeZone).map(({ period, from, until, start, end }) => {
+        const within = (time: number | undefined) => time !== undefined && time >= start && time < end;
+        return {
+          period,
+          from,
+          until,
+          opened: matching.filter(row => within(timeOf(row.created))).length,
+          closed: matching.filter(row => within(timeOf(row.closedAt))).length,
+          openAtEnd: matching.filter(row => {
+            if (row.state === 'unknown') return false;
+            const created = timeOf(row.created);
+            const closed = timeOf(row.closedAt);
+            if (created === undefined || created >= end) return false;
+            // Closed with an unknown time cannot be placed: left out.
+            if (row.state === 'closed') return closed !== undefined && closed >= end;
+            return true;
+          }).length,
+        };
+      })
+    : undefined;
 
   const byState = new Map<string, number>();
   const byStatus = new Map<string, number>();
   const byResponsible = new Map<string, number>();
   const byType = new Map<string, number>();
   const byUsage = new Map<string, number>();
+  const byWorkpackage = new Map<string, number>();
+  const byCompany = new Map<string, number>();
   for (const row of wanted) {
     bump(byState, row.state);
     bump(byStatus, row.status ?? '(none)');
     bump(byUsage, row.usage ?? '(none)');
     bump(byType, row.type.name ?? row.type.typeId ?? '(none)');
-    if (row.state === 'open') bump(byResponsible, row.responsibleUserId ?? '(none)');
+    if (row.state === 'open') {
+      bump(byResponsible, row.responsibleUserId ?? '(none)');
+      bump(byWorkpackage, row.workpackageId ?? '(none)');
+      if (input.byCompany) bump(byCompany, row.responsibleCompany?.name ?? row.responsibleCompany?.companyId ?? '(none)');
+    }
   }
 
   // Open first with the oldest change on top (what has waited longest); closed last with the newest on top (what
@@ -330,7 +489,10 @@ export async function taskOverview(client: DaluxClient, input: TaskOverviewInput
       byUsage: sortedCounts(byUsage),
       byType: sortedCounts(byType),
       openByResponsibleUserId: sortedCounts(byResponsible),
+      openByWorkpackageId: sortedCounts(byWorkpackage),
+      ...(input.byCompany ? { openByResponsibleCompany: sortedCounts(byCompany) } : {}),
     },
+    ...(trend ? { trend } : {}),
     tasks: rows,
     truncated,
     note: [
@@ -341,6 +503,13 @@ export async function taskOverview(client: DaluxClient, input: TaskOverviewInput
         ? undefined
         : `The change feed has more than ${OVERVIEW_MAX_PAGES} pages and is read from its start, so the latest changes were not read: status, responsible user and last change can be out of date. Use dalux_get_task_changes with its nextPage to read on.`,
       truncated ? 'Only the first rows are listed (limit); the counts cover every task.' : undefined,
+      input.byCompany && !companiesComplete
+        ? `The project's users or companies have more than ${OVERVIEW_MAX_PAGES} pages: some companies may be missing.`
+        : undefined,
+      trend
+        ? 'trend counts every task that matches the filters other than state and period: opened by creation date, closed by when the task got its present closed status, openAtEnd open at the end of the period. openAtEnd is worked out from each task’s present status: a task that was closed and has been reopened counts as open in every period since it was created, and a closed task whose closing time is not known does not count in openAtEnd. Tasks without changes (state unknown) count only as opened. Periods are weeks (Monday) or months in timeZone (default UTC).'
+        : undefined,
+      trend ? futureTrendNote(bounds) : undefined,
     ]
       .filter(Boolean)
       .join(' '),
@@ -438,6 +607,8 @@ export interface FormOverviewInput {
   status?: string;
   createdByUserId?: string;
   workpackageId?: string;
+  /** Add the forms created per week or month, by template (see `trend` in the answer). */
+  trend?: TrendUnit;
   limit?: number;
 }
 
@@ -445,7 +616,7 @@ export async function formOverview(client: DaluxClient, input: FormOverviewInput
   const project = encodePathParam(input.projectId, 'projectId');
   const page = await fetchPages(client, `/2.2/projects/${project}/forms`, { maxPages: OVERVIEW_MAX_PAGES });
   const bounds = periodBounds(input.since, input.until, input.timeZone);
-  const forms = latestById(page.items, 'formId')
+  const all = latestById(page.items, 'formId')
     .filter(form => form.deleted !== true)
     .map(form => ({
       formId: text(form.formId) ?? '',
@@ -460,12 +631,23 @@ export async function formOverview(client: DaluxClient, input: FormOverviewInput
     }))
     .filter(
       form =>
-        inPeriod(form.created, bounds) &&
         (input.template === undefined || form.template?.toLowerCase() === input.template.trim().toLowerCase()) &&
         (input.status === undefined || form.status?.toLowerCase() === input.status.trim().toLowerCase()) &&
         (input.createdByUserId === undefined || form.createdByUserId === input.createdByUserId) &&
         (input.workpackageId === undefined || form.workpackageId === input.workpackageId),
     );
+  const forms = all.filter(form => inPeriod(form.created, bounds));
+  const trend = input.trend
+    ? trendPeriods(input.trend, bounds, Date.now(), input.timeZone).map(({ period, from, until, start, end }) => {
+        const inside = all.filter(form => {
+          const time = timeOf(form.created);
+          return time !== undefined && time >= start && time < end;
+        });
+        const byTemplate = new Map<string, number>();
+        for (const form of inside) bump(byTemplate, form.template ?? '(none)');
+        return { period, from, until, forms: inside.length, byTemplate: sortedCounts(byTemplate) };
+      })
+    : undefined;
 
   const byTemplate = new Map<string, Map<string, number>>();
   const byStatus = new Map<string, number>();
@@ -491,10 +673,15 @@ export async function formOverview(client: DaluxClient, input: FormOverviewInput
           .map(([template, statuses]) => [template, sortedCounts(statuses)]),
       ),
     },
+    ...(trend ? { trend } : {}),
     forms: rows,
     truncated,
     note: [
       'Newest first. dalux_get_form gives a form’s answered fields.',
+      trend
+        ? 'trend counts the forms created in each week (Monday) or month in timeZone (default UTC), by template, with the filters other than the period.'
+        : undefined,
+      trend ? futureTrendNote(bounds) : undefined,
       complete ? undefined : `More than ${OVERVIEW_MAX_PAGES} pages: the counts cover the forms read so far.`,
       truncated ? 'Only the first rows are listed (limit); the counts cover every form.' : undefined,
     ]
