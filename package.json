@@ -54,10 +54,10 @@
   "homepage": "https://github.com/borgels/mcp-server-dalux#readme",
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
-    "jpeg-js": "^0.4.4",
-    "pngjs": "^7.0.0",
+    "jpeg-js": "0.4.4",
+    "pngjs": "7.0.0",
     "undici": "^7.30.5",
-    "unpdf": "^3.0.0",
+    "unpdf": "2.2.3",
     "zod": "^4.6.7"
   },
   "overrides": {
