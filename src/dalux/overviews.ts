@@ -99,17 +99,70 @@ export interface TaskOverviewInput {
   until?: string;
   /** Which date since/until look at: the last change (default) or when the task was created. */
   periodOf?: 'lastChange' | 'created';
+  /** The IANA time zone a date (YYYY-MM-DD) in since/until is counted in; default UTC. */
+  timeZone?: string;
   limit?: number;
 }
 
-/** A period's bounds as times; a malformed bound is refused. */
-export function periodBounds(since: string | undefined, until: string | undefined): { from?: number; to?: number } {
-  const parse = (value: string | undefined, name: string) => {
-    if (value === undefined) return undefined;
-    const time = Date.parse(value);
-    if (Number.isNaN(time)) throw new Error(`${name} must be a date (YYYY-MM-DD) or an ISO date-time.`);
-    return time;
-  };
+/** How far `timeZone` is ahead of UTC at the instant `utc`, in milliseconds. */
+function zoneOffset(utc: number, timeZone: string): number {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    hourCycle: 'h23',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  }).formatToParts(new Date(utc));
+  const part = (type: string) => Number(parts.find(p => p.type === type)?.value);
+  return Date.UTC(part('year'), part('month') - 1, part('day'), part('hour'), part('minute'), part('second')) - utc;
+}
+
+/** A time zone the caller named (IANA, such as Europe/Copenhagen), checked; default UTC. */
+export function checkedTimeZone(timeZone: string | undefined): string {
+  const zone = timeZone?.trim() || 'UTC';
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: zone });
+  } catch {
+    throw new Error('timeZone must be an IANA time zone such as Europe/Copenhagen or UTC.');
+  }
+  return zone;
+}
+
+/**
+ * One period bound as a time. A date (YYYY-MM-DD) is the start of that day in `timeZone`; a date-time carries its own
+ * zone. A date that does not exist (2026-02-30) is refused, never moved to another day.
+ */
+function boundTime(value: string, name: string, timeZone: string): number {
+  const date = /^(\d{4})-(\d{2})-(\d{2})(?=$|T)/.exec(value);
+  if (date) {
+    const [year, month, day] = [Number(date[1]), Number(date[2]), Number(date[3])];
+    const check = new Date(Date.UTC(year, month - 1, day));
+    if (check.getUTCFullYear() !== year || check.getUTCMonth() !== month - 1 || check.getUTCDate() !== day) {
+      throw new Error(`${name} is not a real date.`);
+    }
+    if (value.length === 10) {
+      const midnight = Date.UTC(year, month - 1, day);
+      // Twice, so a day on which the zone changes its offset (daylight saving) lands right.
+      const first = midnight - zoneOffset(midnight, timeZone);
+      return midnight - zoneOffset(first, timeZone);
+    }
+  }
+  const time = Date.parse(value);
+  if (Number.isNaN(time)) throw new Error(`${name} must be a date (YYYY-MM-DD) or an ISO date-time.`);
+  return time;
+}
+
+/** A period's bounds as times; a malformed or impossible bound is refused. Dates count in `timeZone` (default UTC). */
+export function periodBounds(
+  since: string | undefined,
+  until: string | undefined,
+  timeZone?: string,
+): { from?: number; to?: number } {
+  const zone = checkedTimeZone(timeZone);
+  const parse = (value: string | undefined, name: string) => (value === undefined ? undefined : boundTime(value, name, zone));
   const from = parse(since, 'since');
   const to = parse(until, 'until');
   if (from !== undefined && to !== undefined && to <= from) throw new Error('until must be after since.');
@@ -209,7 +262,7 @@ function taskRow(task: Json, fields: TaskFields | undefined): TaskOverviewRow {
 }
 
 export async function taskOverview(client: DaluxClient, input: TaskOverviewInput) {
-  const bounds = periodBounds(input.since, input.until);
+  const bounds = periodBounds(input.since, input.until, input.timeZone);
   const project = encodePathParam(input.projectId, 'projectId');
   const tasksPage = await fetchPages(client, `/5.2/projects/${project}/tasks`, {
     maxPages: OVERVIEW_MAX_PAGES,
@@ -379,6 +432,8 @@ export interface FormOverviewInput {
   since?: string;
   /** Only forms created before this time (ISO 8601; a date means the start of that day, UTC). */
   until?: string;
+  /** The IANA time zone a date (YYYY-MM-DD) in since/until is counted in; default UTC. */
+  timeZone?: string;
   template?: string;
   status?: string;
   createdByUserId?: string;
@@ -389,7 +444,7 @@ export interface FormOverviewInput {
 export async function formOverview(client: DaluxClient, input: FormOverviewInput) {
   const project = encodePathParam(input.projectId, 'projectId');
   const page = await fetchPages(client, `/2.2/projects/${project}/forms`, { maxPages: OVERVIEW_MAX_PAGES });
-  const bounds = periodBounds(input.since, input.until);
+  const bounds = periodBounds(input.since, input.until, input.timeZone);
   const forms = latestById(page.items, 'formId')
     .filter(form => form.deleted !== true)
     .map(form => ({

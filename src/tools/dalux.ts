@@ -15,6 +15,7 @@ import {
   checkInputPolicy,
   checkToolPolicy,
   currentInstancePolicy,
+  heldToOwnProjects,
   isToolDisabled,
   redactInScope,
   runInCallScope,
@@ -28,6 +29,7 @@ import {
   ProjectRefError,
   resolveProjectRef,
   type ProjectRefResolution,
+  type ProjectSummary,
 } from '../dalux/project-ref.js';
 import {
   createProject,
@@ -66,6 +68,9 @@ import { EXPORT_PATH_REFUSED } from '../fallbacks.js';
 import { exportWorkspace } from '../export/workspace.js';
 import { exportQualityPlans, parseSince } from '../export/quality-plans.js';
 import { formOverview, MAX_OVERVIEW_ROWS, qualityOverview, TASK_USAGES, taskOverview } from '../dalux/overviews.js';
+import { actFor, adminRefusal, ownAmong, projectsOfPerson, withActingUser, withDefaultAdmin } from '../dalux/act-for.js';
+import { DaluxRefusalError } from '../dalux/refusal.js';
+import type { ActAs } from '../act-as.js';
 
 const MAX_ID_LENGTH = 200;
 const MAX_PAGE_LINK_LENGTH = 2000;
@@ -107,6 +112,34 @@ const BASE64_PATTERN = /^[A-Za-z0-9+/_-]+={0,2}$/;
 
 /** YYYY-MM-DD or an ISO date-time with zone. */
 const SINCE_PATTERN = /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2}))?$/;
+
+/** A user id filter that also takes "me": the person the embedding host says the call is for (actAs). */
+const ME_DESCRIPTION = (what: string) =>
+  `${what}. "me" is the person the call is for, when the embedding host gives one (actAs): their own user id on the project.`;
+
+/** A list page with only the items created by one user (createdBy.userId); the counts Dalux gave are dropped. */
+function onlyCreatedBy(result: PageResult, userId: string | undefined): PageResult {
+  if (userId === undefined) return result;
+  const items = result.items.filter(item => {
+    const value = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
+    const data = (value.data && typeof value.data === 'object' ? value.data : value) as Record<string, unknown>;
+    const createdBy = (data.createdBy && typeof data.createdBy === 'object' ? data.createdBy : {}) as Record<string, unknown>;
+    return String(createdBy.userId ?? '') === userId;
+  });
+  const { totalItems: _total, totalRemainingItems: _remaining, ...rest } = result;
+  return { ...rest, items, filteredByCreatedBy: true } as PageResult;
+}
+
+/** The time zone a date in a period is counted in. */
+const timeZoneSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(64)
+  .optional()
+  .describe(
+    'IANA time zone a date (YYYY-MM-DD) in since/until is counted in, for example Europe/Copenhagen. Default UTC. A date-time with its own zone is taken as it is.',
+  );
 
 /** An optional date bound: YYYY-MM-DD or an ISO date-time with zone. */
 const dateSchema = (description: string) =>
@@ -305,13 +338,14 @@ export const DALUX_TOOLS: DaluxToolDefinition[] = [
     inputShape: {
       projectId: projectIdSchema,
       typeId: idSchema.optional().describe("Task type id — filters via OData: data/type/typeId eq '<id>'."),
+      createdByUserId: idSchema.optional().describe(ME_DESCRIPTION('Only tasks on these pages created by this project user')),
       ...listShape,
     },
     annotations: READ_TOOL_ANNOTATIONS,
     returnsDaluxContent: true,
     summary: 'Listed tasks.',
     upstream: [read('/5.2/projects/{projectId}/tasks')],
-    handler: async (client, input) => listTasks(client, input),
+    handler: async (client, input) => onlyCreatedBy(await listTasks(client, input), input.createdByUserId),
   }),
   defineTool({
     name: 'dalux_get_task',
@@ -364,13 +398,14 @@ export const DALUX_TOOLS: DaluxToolDefinition[] = [
       'List registered forms/checklists on a project, e.g. APV (arbejdspladsvurdering, workplace assessment), KS (kvalitetssikring, quality assurance) and tilsyn (site supervision). Incremental list. Read-only — forms cannot be created or filled through the API.',
     inputShape: {
       projectId: projectIdSchema,
+      createdByUserId: idSchema.optional().describe(ME_DESCRIPTION('Only forms on these pages created by this project user')),
       ...listShape,
     },
     annotations: READ_TOOL_ANNOTATIONS,
     returnsDaluxContent: true,
     summary: 'Listed forms.',
     upstream: [read('/2.2/projects/{projectId}/forms')],
-    handler: async (client, input) => listForms(client, input),
+    handler: async (client, input) => onlyCreatedBy(await listForms(client, input), input.createdByUserId),
   }),
   defineTool({
     name: 'dalux_get_form',
@@ -536,21 +571,22 @@ export const DALUX_TOOLS: DaluxToolDefinition[] = [
     name: 'dalux_task_overview',
     title: 'Task Overview (Dalux Field)',
     description:
-      'The state of every task, defect (mangel), approval, safety issue, safety observation and good practice on a project in one answer: open or closed, Dalux status, responsible user, assigned role, work package, type, location and last change, with counts by status, type, usage and open per responsible user. Dalux gives status and responsible user only in its change feed, so this reads the task list and the change feed and keeps the latest value per task. Filters: state (open/closed/any), usage, typeId, responsibleUserId, createdByUserId, workpackageId, and a period (since/until on the last change or the creation date). Open tasks come first, longest waiting on top; closed tasks last, newest on top. Use it for "which defects are open", "what is waiting on the subcontractor" or "my open tasks" (responsibleUserId or createdByUserId from dalux_list_project_users).',
+      'The state of every task, defect (mangel), approval, safety issue, safety observation and good practice on a project in one answer: open or closed, Dalux status, responsible user, assigned role, work package, type, location and last change, with counts by status, type, usage and open per responsible user. Dalux gives status and responsible user only in its change feed, so this reads the task list and the change feed and keeps the latest value per task. Filters: state (open/closed/any), usage, typeId, responsibleUserId, createdByUserId, workpackageId, and a period (since/until on the last change or the creation date). Open tasks come first, longest waiting on top; closed tasks last, newest on top. Use it for "which defects are open", "what is waiting on the subcontractor" or "my open tasks" (responsibleUserId or createdByUserId: a user id from dalux_list_project_users, or "me" when the host says who the person is).',
     inputShape: {
       projectId: projectIdSchema,
       state: z.enum(['open', 'closed', 'any']).default('open').describe('open (default): not closed; closed; any.'),
       usage: z.enum(TASK_USAGES).optional().describe('Task, Approval, SafetyIssue, SafetyObservation or GoodPractice.'),
       typeId: idSchema.optional().describe('Task type id (a task’s type.typeId); filtered by Dalux.'),
-      responsibleUserId: idSchema.optional().describe('Only tasks whose current responsible is this project user.'),
-      createdByUserId: idSchema.optional().describe('Only tasks created by this project user.'),
+      responsibleUserId: idSchema.optional().describe(ME_DESCRIPTION('Only tasks whose current responsible is this project user')),
+      createdByUserId: idSchema.optional().describe(ME_DESCRIPTION('Only tasks created by this project user')),
       workpackageId: idSchema.optional().describe('Only tasks in this work package (dalux_list_work_packages).'),
-      since: dateSchema('Only tasks whose periodOf date is at or after this date (YYYY-MM-DD, UTC) or ISO date-time with zone.'),
-      until: dateSchema('Only tasks whose periodOf date is before this date (YYYY-MM-DD: the start of that day, UTC) or ISO date-time with zone.'),
+      since: dateSchema('Only tasks whose periodOf date is at or after this date (YYYY-MM-DD: the start of that day in timeZone) or ISO date-time with zone.'),
+      until: dateSchema('Only tasks whose periodOf date is before this date (YYYY-MM-DD: the start of that day in timeZone) or ISO date-time with zone.'),
       periodOf: z
         .enum(['lastChange', 'created'])
         .default('lastChange')
         .describe('Which date since/until look at: the last change (default; for example closed this week) or when the task was created.'),
+      timeZone: timeZoneSchema,
       limit: z
         .number()
         .int()
@@ -600,11 +636,12 @@ export const DALUX_TOOLS: DaluxToolDefinition[] = [
         .trim()
         .regex(SINCE_PATTERN, 'Use YYYY-MM-DD or an ISO date-time with zone.')
         .optional()
-        .describe('Only forms created at or after this date (YYYY-MM-DD, UTC) or ISO date-time with zone.'),
-      until: dateSchema('Only forms created before this date (YYYY-MM-DD: the start of that day, UTC) or ISO date-time with zone.'),
+        .describe('Only forms created at or after this date (YYYY-MM-DD: the start of that day in timeZone) or ISO date-time with zone.'),
+      until: dateSchema('Only forms created before this date (YYYY-MM-DD: the start of that day in timeZone) or ISO date-time with zone.'),
+      timeZone: timeZoneSchema,
       template: z.string().trim().min(1).max(200).optional().describe('Only forms of this template (exact name).'),
       status: z.string().trim().min(1).max(100).optional().describe('Only forms with this status (as Dalux gives it).'),
-      createdByUserId: idSchema.optional(),
+      createdByUserId: idSchema.optional().describe(ME_DESCRIPTION('Only forms created by this project user')),
       workpackageId: idSchema.optional(),
       limit: z
         .number()
@@ -1003,6 +1040,11 @@ export interface DaluxCallContext {
   caller?: string;
   /** Request id to reuse in audit events, for correlation with the host's own log. */
   requestId?: string;
+  /**
+   * The person the call is for, as the host verified them (gateway only, src/act-as.ts). Holds the call to the
+   * person's projects (policy.actAsProjects), fills in `me` and makes the person a new project's administrator.
+   */
+  actAs?: ActAs;
 }
 
 function contextString(value: unknown, max: number): string | undefined {
@@ -1075,7 +1117,11 @@ export async function executeDaluxTool(
     !isExactProjectId(input.projectId)
   ) {
     try {
-      resolved = await resolveProjectRef(client, input.projectId, { exactOnly: !tool.annotations.readOnlyHint });
+      resolved = await resolveProjectRef(client, input.projectId, {
+        exactOnly: !tool.annotations.readOnlyHint,
+        // A person held to their projects: a number or name is resolved among their projects only.
+        ...(heldToOwnProjects() ? { among: (candidates: ProjectSummary[]) => ownAmong(client, candidates) } : {}),
+      });
       if (resolved.matchedBy !== 'id') {
         input = { ...input, projectId: resolved.projectId };
       }
@@ -1085,15 +1131,32 @@ export async function executeDaluxTool(
         { requestId, tool: tool.name, caller, action: 'error', target: auditTarget(input), status: 'error', error: audited },
         { redactor },
       );
+      // For a person held to their projects, a number or name that matches none, or several (whose names would be
+      // listed), is simply not among their projects.
+      if (error instanceof ProjectRefError && heldToOwnProjects()) throw new DaluxRefusalError('project_not_found');
       throw error;
     }
   }
 
+  // A new project gets the person as its administrator when none is named; the domain allowlist then applies to it.
+  input = withDefaultAdmin(tool.name, input);
   const target = auditTarget(input);
   const inputPolicy = checkInputPolicy(tool.name, input);
   if (!inputPolicy.allowed) {
     await writeAuditEvent({ requestId, tool: tool.name, caller, action: 'policy_denied', target, reason: inputPolicy.reason });
-    throw new Error(inputPolicy.reason);
+    throw inputPolicy.refusal ? new DaluxRefusalError(inputPolicy.refusal, { message: inputPolicy.reason }) : new Error(inputPolicy.reason);
+  }
+
+  // The person the host says the call is for: their projects only, and `me` filled in (src/dalux/act-for.ts).
+  let actingUserId: string | undefined;
+  try {
+    const forPerson = await actFor(client, tool.name, input, resolved !== undefined && resolved.matchedBy !== 'id');
+    input = forPerson.input;
+    actingUserId = forPerson.actingUserId;
+  } catch (error) {
+    const reason = error instanceof DaluxRefusalError ? `refused: ${error.reason}` : 'refused';
+    await writeAuditEvent({ requestId, tool: tool.name, caller, action: 'policy_denied', target, reason });
+    throw error;
   }
 
   // Write tools fail closed: no write runs without its start record.
@@ -1104,7 +1167,16 @@ export async function executeDaluxTool(
   const startedAt = performance.now();
 
   try {
-    const result = withResolvedProject(await handler(client, input as never, runtime), resolved);
+    let answer: unknown;
+    try {
+      answer = await handler(client, input as never, runtime);
+    } catch (error) {
+      throw adminRefusal(tool.name, input, error);
+    }
+    if (tool.name === 'dalux_list_projects' && input.includeTemplates !== true) {
+      answer = await projectsOfPerson(client, answer as PageResult, typeof input.pageLink !== 'string');
+    }
+    const result = withActingUser(withResolvedProject(answer, resolved), actingUserId);
     await writeAuditEvent({
       requestId,
       tool: tool.name,

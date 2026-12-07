@@ -16,6 +16,11 @@ export interface DaluxClientOptions {
    * embedded instance only ever uses the credentials it was given.
    */
   credentialEnv?: Record<string, string | undefined>;
+  /**
+   * The fetch to use instead of undici's. It must honour `dispatcher` in its init, as undici's fetch does: a
+   * download redirect off the API origin is pinned to its checked address through that dispatcher, and a fetch that
+   * ignores it connects wherever its own lookup says.
+   */
   fetchImpl?: typeof fetch;
   /** Per-attempt timeout covering headers and body (default 30 s, env DALUX_TIMEOUT_MS). */
   timeoutMs?: number;
@@ -130,6 +135,8 @@ export class DaluxClient {
   private readonly sleep: (ms: number) => Promise<void>;
   private readonly resolveHost: (hostname: string) => Promise<readonly string[]>;
   private readonly hopFetch: typeof fetch;
+  /** The dispatcher for download redirects off the API origin, made on first use. */
+  private pinnedDispatcher?: Agent;
 
   constructor(options: DaluxClientOptions = {}) {
     const credentialEnv = options.credentialEnv ?? process.env;
@@ -371,7 +378,9 @@ export class DaluxClient {
         // again there, every address must be public, and the connection uses that same answer. A name that resolved
         // to a public address above and to a private one now (DNS rebinding) is refused, never connected to.
         const pinned = !sameOrigin && !isLocalHost(base.hostname) && isIP(bareHost(target.hostname)) === 0;
-        const dispatcher = pinned ? pinnedAgent(this.resolveHost) : undefined;
+        // One pinned dispatcher per client, reused: every new connection goes through the checked lookup, and a kept
+        // connection is one that was made to a checked address.
+        const dispatcher = pinned ? (this.pinnedDispatcher ??= pinnedAgent(this.resolveHost)) : undefined;
         try {
           response = await this.hopFetch(responseUrl, {
             method: 'GET',
@@ -1135,7 +1144,7 @@ export function pinnedLookup(resolveHost: (hostname: string) => Promise<readonly
 
 /** A dispatcher for one hop whose every connection goes through pinnedLookup. */
 function pinnedAgent(resolveHost: (hostname: string) => Promise<readonly string[]>): Agent {
-  return new Agent({ connect: { lookup: pinnedLookup(resolveHost) as never }, keepAliveTimeout: 1_000, connections: 1 });
+  return new Agent({ connect: { lookup: pinnedLookup(resolveHost) as never }, keepAliveTimeout: 1_000 });
 }
 
 /** Every address of a host name, from the system resolver. */

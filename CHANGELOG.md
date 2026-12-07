@@ -1,5 +1,50 @@
 # Changelog
 
+## 0.8.0
+
+- **Act for the person (`actAs`)** (#60), as in the shared server template
+  (`src/act-as.ts`): `callTool(name, input, { caller, requestId, actAs: { email } })`.
+  The Dalux Build API has one identity, the key, and no way to act as a user,
+  so the server holds the call to the person with what the API gives: the
+  users of each project, with email and `userType`.
+  - With `policy.actAsProjects: 'own'` (the default when `actAs` is given),
+    every call on a project, named by id, number or name or reached by a
+    `pageLink`, goes only to a project where an `end_user` has the person's
+    email (trimmed, case-insensitive, no aliases; an `api_identity` with the
+    same email does not count). `list_projects` lists only those projects
+    (`filteredByActAs`, `unreadableProjects`, no totals). A number or name is
+    resolved among them only, also when a project they are not on has the
+    same name or number. A `pageLink` into another project than the one named
+    is refused. `allowedProjectIds` applies on top.
+    `actAsProjects: 'all'` reaches every project the key sees.
+  - "Me": `responsibleUserId` and `createdByUserId` take `me` in
+    `task_overview`, `form_overview` and the new `createdByUserId` filter of
+    `list_tasks` and `list_forms`; answers on one project add
+    `actingUser.userId`.
+  - A new project (`change_project`, `action: create`) gets the person as its
+    `adminEmail` when none is named; the domain allowlist applies to it.
+  - The membership is read inside the call and kept for nothing after it. The
+    email is only compared with Dalux's user lists; it is never written to a
+    result, an audit record or a text of ours. A malformed `actAs` refuses
+    the call (`actAsRefused: 'invalid'`); it is never dropped.
+  - Changes still reach Dalux as the API identity.
+- **Refusals a host can read**: an error result has `refused` with one of
+  `project_not_allowed`, `project_not_found`, `not_a_project_user`
+  (with `unreadableProjects`), `membership_unreadable`, `license` (the Box Pro
+  pre-check or Dalux's `E40301`) and `admin_not_a_user` (Dalux refused a new
+  project's `adminEmail`, `E40002`).
+- **Dalux's error code on `failure`**: `failure.errorCode` is one of the
+  documented codes (E40001-E40005, E40101, E40301, E40401, E40402, E50001)
+  when Dalux gave one; never any other text from the answer.
+- Period filters of the overviews (`task_overview`, `form_overview`): a
+  date that does not exist (2026-02-30) is refused instead of moved, and a
+  date (YYYY-MM-DD) is counted in `timeZone` (IANA, default UTC), so
+  "November" can be a Danish November (`Europe/Copenhagen`).
+- Download redirects: one pinned dispatcher per client, reused, instead of a
+  new one per hop. `fetchImpl` is documented: it must honour `dispatcher`,
+  or the redirect hop off the API origin is not pinned.
+- New dependency-free modules `src/act-as.ts`, `src/dalux/act-for.ts`,
+  `src/dalux/membership.ts`, `src/dalux/refusal.ts`.
 ## 0.7.0
 
 - New read tool `dalux_task_overview`: every task, defect, approval, safety
