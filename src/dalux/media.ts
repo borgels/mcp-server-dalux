@@ -14,8 +14,11 @@ import { PNG } from 'pngjs';
 export const DEFAULT_MAX_EDGE = 1568;
 export const MIN_MAX_EDGE = 256;
 export const MAX_MAX_EDGE = 2576;
-/** Largest image decoded, in megapixels (a 12 MP phone photo is well inside; bombs are refused). */
-const MAX_DECODE_MEGAPIXELS = 50;
+/**
+ * Largest image decoded, in megapixels: a 12 MP phone photo is well inside, and 24 MP decodes within
+ * MAX_DECODE_MEMORY_MB. Checked from the file's header before decoding, so a larger image is refused as too large.
+ */
+export const MAX_DECODE_MEGAPIXELS = 24;
 const MAX_DECODE_MEMORY_MB = 512;
 /** One shown image is at most this many bytes after encoding; the quality is lowered, then the size, to get there. */
 export const MAX_IMAGE_BYTES = 1024 * 1024;
@@ -70,6 +73,10 @@ export function prepareImage(bytes: Uint8Array, maxEdge = DEFAULT_MAX_EDGE): Pre
 }
 
 function prepareJpeg(bytes: Uint8Array, edge: number): PreparedImage {
+  const size = jpegSize(bytes);
+  if (size && size.width * size.height > MAX_DECODE_MEGAPIXELS * 1_000_000) {
+    throw new ImageNotReadableError(tooLarge(size));
+  }
   let decoded: Raster;
   try {
     decoded = jpeg.decode(bytes, {
@@ -85,22 +92,15 @@ function prepareJpeg(bytes: Uint8Array, edge: number): PreparedImage {
   return encodeWithin(upright, edge);
 }
 
+/**
+ * A PNG is always decoded (the pixel data is checked, not only the header) and encoded again: as PNG when it fits the
+ * edge and MAX_IMAGE_BYTES, otherwise scaled and as JPEG. Either way only the image itself goes on, never a text,
+ * Exif, XMP or other chunk of the original.
+ */
 function preparePng(bytes: Uint8Array, edge: number): PreparedImage {
   const size = pngSize(bytes);
-  if (!size || size.width * size.height > MAX_DECODE_MEGAPIXELS * 1_000_000) {
-    throw new ImageNotReadableError('The PNG image is too large or could not be read.');
-  }
-  // Small enough as it is: passed on unchanged.
-  if (Math.max(size.width, size.height) <= edge && bytes.byteLength <= MAX_IMAGE_BYTES) {
-    return {
-      mimeType: 'image/png',
-      bytes,
-      width: size.width,
-      height: size.height,
-      originalWidth: size.width,
-      originalHeight: size.height,
-    };
-  }
+  if (!size) throw new ImageNotReadableError('The PNG image could not be read.');
+  if (size.width * size.height > MAX_DECODE_MEGAPIXELS * 1_000_000) throw new ImageNotReadableError(tooLarge(size));
   let decoded: Raster;
   try {
     const png = PNG.sync.read(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength));
@@ -108,7 +108,48 @@ function preparePng(bytes: Uint8Array, edge: number): PreparedImage {
   } catch {
     throw new ImageNotReadableError('The PNG image could not be read.');
   }
+  if (Math.max(decoded.width, decoded.height) <= edge) {
+    const encoded = PNG.sync.write(Object.assign(new PNG({ width: decoded.width, height: decoded.height }), { data: Buffer.from(decoded.data) }));
+    if (encoded.byteLength <= MAX_IMAGE_BYTES) {
+      return {
+        mimeType: 'image/png',
+        bytes: new Uint8Array(encoded.buffer, encoded.byteOffset, encoded.byteLength),
+        width: decoded.width,
+        height: decoded.height,
+        originalWidth: decoded.width,
+        originalHeight: decoded.height,
+      };
+    }
+  }
   return encodeWithin(flatten(decoded), edge);
+}
+
+function tooLarge(size: { width: number; height: number }): string {
+  const megapixels = Math.round((size.width * size.height) / 100_000) / 10;
+  return `The image is too large to show (${megapixels} megapixels; the limit is ${MAX_DECODE_MEGAPIXELS}).`;
+}
+
+/** Width and height from a JPEG's frame header (SOF), without decoding it; undefined when none is found. */
+export function jpegSize(bytes: Uint8Array): { width: number; height: number } | undefined {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let offset = 2;
+  while (offset + 9 <= bytes.byteLength) {
+    if (view.getUint8(offset) !== 0xff) return undefined;
+    const marker = view.getUint8(offset + 1);
+    if (marker === 0xff) {
+      offset += 1;
+      continue;
+    }
+    const length = view.getUint16(offset + 2);
+    if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+      const height = view.getUint16(offset + 5);
+      const width = view.getUint16(offset + 7);
+      return width > 0 && height > 0 ? { width, height } : undefined;
+    }
+    if (marker === 0xda || length < 2) return undefined;
+    offset += 2 + length;
+  }
+  return undefined;
 }
 
 /** Width and height from a PNG's IHDR chunk, without decoding it. */

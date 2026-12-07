@@ -9,8 +9,9 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { DaluxClient } from '../src/dalux/client.js';
 import { createServer } from '../src/server.js';
 import { createDaluxGateway } from '../src/gateway.js';
-import { exifOrientation, orient, prepareImage, scaleDown, sniffType } from '../src/dalux/media.js';
-import { pdfText } from '../src/dalux/show.js';
+import { exifOrientation, jpegSize, orient, prepareImage, scaleDown, sniffType } from '../src/dalux/media.js';
+import { MAX_PDF_UNPACKED_BYTES, pdfRefusal, pdfText } from '../src/dalux/pdf.js';
+import { deflateSync, crc32 } from 'node:zlib';
 import { BASE } from './helpers.js';
 
 const ORIGIN = new URL(BASE).origin;
@@ -68,27 +69,58 @@ function pngOf(width: number, height: number): Buffer {
   return PNG.sync.write(png);
 }
 
-/** A one-page PDF with the given text, with a correct cross-reference table. */
-function pdfOf(text: string): Buffer {
-  const stream = `BT /F1 12 Tf 72 720 Td (${text}) Tj ET`;
-  const objects = [
-    '<< /Type /Catalog /Pages 2 0 R >>',
-    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
-    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>',
-    `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`,
-    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
-  ];
-  let out = '%PDF-1.4\n';
+/** A PDF with one page per text, with a correct cross-reference table; `extra` adds a stream object of raw bytes. */
+function pdfOf(texts: string | string[], extra?: { dictionary: string; data: Buffer }): Buffer {
+  const pages = Array.isArray(texts) ? texts : [texts];
+  const objects: Array<string | { dictionary: string; data: Buffer }> = [];
+  const pageIds = pages.map((_, i) => 4 + i * 2);
+  objects.push('<< /Type /Catalog /Pages 2 0 R >>');
+  objects.push(`<< /Type /Pages /Kids [${pageIds.map(id => `${id} 0 R`).join(' ')}] /Count ${pages.length} >>`);
+  objects.push('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>');
+  for (const [i, text] of pages.entries()) {
+    const stream = `BT /F1 12 Tf 72 720 Td (${text}) Tj ET`;
+    objects.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents ${pageIds[i]! + 1} 0 R >>`);
+    objects.push(`<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`);
+  }
+  if (extra) objects.push(extra);
+  const parts: Buffer[] = [];
+  let length = 0;
+  const push = (part: string | Buffer) => {
+    const bytes = typeof part === 'string' ? Buffer.from(part, 'latin1') : part;
+    parts.push(bytes);
+    length += bytes.length;
+  };
+  push('%PDF-1.4\n');
   const offsets: number[] = [];
   objects.forEach((body, index) => {
-    offsets.push(out.length);
-    out += `${index + 1} 0 obj\n${body}\nendobj\n`;
+    offsets.push(length);
+    if (typeof body === 'string') {
+      push(`${index + 1} 0 obj\n${body}\nendobj\n`);
+    } else {
+      push(`${index + 1} 0 obj\n${body.dictionary.replace('LENGTH', String(body.data.length))}\nstream\n`);
+      push(body.data);
+      push('\nendstream\nendobj\n');
+    }
   });
-  const xref = out.length;
-  out += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
-  for (const offset of offsets) out += `${String(offset).padStart(10, '0')} 00000 n \n`;
-  out += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
-  return Buffer.from(out, 'latin1');
+  const xref = length;
+  push(`xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`);
+  for (const offset of offsets) push(`${String(offset).padStart(10, '0')} 00000 n \n`);
+  push(`trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`);
+  return Buffer.concat(parts);
+}
+
+/** A PNG with the chunks given inserted right after IHDR. */
+function withPngChunks(bytes: Buffer, chunks: Array<[string, Buffer]>): Buffer {
+  const made = chunks.map(([type, data]) => {
+    const length = Buffer.alloc(4);
+    length.writeUInt32BE(data.length);
+    const body = Buffer.concat([Buffer.from(type, 'latin1'), data]);
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(crc32(body));
+    return Buffer.concat([length, body, crc]);
+  });
+  const afterIhdr = 8 + 12 + 13;
+  return Buffer.concat([bytes.subarray(0, afterIhdr), ...made, bytes.subarray(afterIhdr)]);
 }
 
 function list(items: unknown[]) {
@@ -204,10 +236,36 @@ describe('images', () => {
     expect(prepared.bytes.byteLength).toBeLessThanOrEqual(1024 * 1024);
   });
 
-  it('passes a small PNG on unchanged', () => {
-    const prepared = prepareImage(snapshot);
+  it('decodes and encodes a small PNG again, without any of its text, Exif or XMP', () => {
+    const gps = Buffer.concat([Buffer.from([0x4d, 0x4d, 0x00, 0x2a, 0x00, 0x00, 0x00, 0x08]), Buffer.from('GPSLatitude 55.6761', 'latin1')]);
+    const tagged = withPngChunks(snapshot, [
+      ['tEXt', Buffer.from('Author\u0000Sara Opdigtet', 'latin1')],
+      ['iTXt', Buffer.from('XML:com.adobe.xmp\u0000\u0000\u0000\u0000\u0000<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:Description xmlns:xap="http://ns.adobe.com/xap/1.0/"/></x:xmpmeta>', 'latin1')],
+      ['zTXt', Buffer.concat([Buffer.from('Comment\u0000\u0000', 'latin1'), deflateSync(Buffer.from('site notes'))])],
+      ['eXIf', gps],
+    ]);
+    expect(PNG.sync.read(tagged).width).toBe(200);
+    const prepared = prepareImage(tagged);
     expect(prepared.mimeType).toBe('image/png');
-    expect(Buffer.from(prepared.bytes).equals(snapshot)).toBe(true);
+    expect([prepared.width, prepared.height]).toEqual([200, 100]);
+    const out = Buffer.from(prepared.bytes);
+    for (const marker of ['tEXt', 'iTXt', 'zTXt', 'eXIf', 'Sara', 'GPSLatitude', 'ns.adobe.com/xap', 'xmpmeta']) {
+      expect(out.includes(Buffer.from(marker, 'latin1')), marker).toBe(false);
+    }
+    // The same pixels.
+    expect(Buffer.from(PNG.sync.read(out).data).equals(Buffer.from(PNG.sync.read(snapshot).data))).toBe(true);
+  });
+
+  it('refuses an image over the size it can decode as too large, from its header', () => {
+    // A JPEG frame header that says 8000×6000 (48 MP), with nothing after it.
+    const header = Buffer.from([0xff, 0xd8, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x17, 0x70, 0x1f, 0x40, 0x03, 0x01, 0x22, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01]);
+    expect(jpegSize(header)).toEqual({ width: 8000, height: 6000 });
+    expect(() => prepareImage(header)).toThrow(/too large to show \(48 megapixels; the limit is 24\)/);
+    expect(jpegSize(jpegOf(40, 30))).toEqual({ width: 40, height: 30 });
+    const bigPng = Buffer.from(snapshot);
+    bigPng.writeUInt32BE(8000, 16);
+    bigPng.writeUInt32BE(6000, 20);
+    expect(() => prepareImage(bigPng)).toThrow(/too large to show/);
   });
 
   it('refuses what is not a JPEG or PNG', () => {
@@ -227,14 +285,50 @@ describe('images', () => {
     }
   });
 
-  it('reads the text of a PDF and stops at the limit', async () => {
-    const whole = await pdfText(pdf, 10_000);
-    expect(whole?.text).toContain('Railing on level 2 is loose');
-    expect(whole?.pages).toBe(1);
-    const cut = await pdfText(pdf, 7);
-    expect(cut?.truncated).toBe(true);
-    expect(cut?.text.length).toBeLessThanOrEqual(7);
-    expect(await pdfText(Buffer.from('%PDF-broken'), 100)).toBeUndefined();
+  const limits = (chars: number, pages = 100) => ({ chars, pages, deadline: Date.now() + 30_000 });
+
+  it('reads the text of a PDF page by page and stops at the limit', async () => {
+    const whole = await pdfText(pdf, limits(10_000));
+    expect(whole && 'text' in whole ? whole.text : '').toContain('Railing on level 2 is loose');
+    expect(whole).toMatchObject({ pages: 1, pagesRead: 1, truncated: false });
+    const three = pdfOf(['First page', 'Second page', 'Third page']);
+    const cut = await pdfText(three, limits(15));
+    // The first page fills the limit, so the other two are never read.
+    expect(cut).toMatchObject({ pages: 3, pagesRead: 1, truncated: true });
+    expect(cut && 'text' in cut ? cut.text.length : 99).toBeLessThanOrEqual(15);
+    const fewPages = await pdfText(three, limits(10_000, 2));
+    expect(fewPages).toMatchObject({ pages: 3, pagesRead: 2, truncated: true });
+    expect(fewPages && 'text' in fewPages ? fewPages.text : '').not.toContain('Third page');
+    expect(await pdfText(Buffer.from('%PDF-broken'), limits(100))).toBeUndefined();
+  });
+
+  it('refuses a small PDF that unpacks to more than the limit before the reader sees it', async () => {
+    const packed = deflateSync(Buffer.alloc(MAX_PDF_UNPACKED_BYTES + 1024 * 1024));
+    const bomb = pdfOf('Harmless', { dictionary: '<< /Length LENGTH /Filter /FlateDecode >>', data: packed });
+    expect(bomb.length).toBeLessThan(200 * 1024);
+    expect(pdfRefusal(bomb)).toBe('too_large_unpacked');
+    expect(await pdfText(bomb, limits(10_000))).toEqual({ refused: 'too_large_unpacked' });
+    // Spread over many streams, the total counts.
+    const half = deflateSync(Buffer.alloc(MAX_PDF_UNPACKED_BYTES / 2 + 1024));
+    const two = Buffer.concat([
+      pdfOf('Harmless', { dictionary: '<< /Length LENGTH /Filter /FlateDecode >>', data: half }),
+      Buffer.from(`9 0 obj\n<< /Length ${half.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'),
+      half,
+      Buffer.from('\nendstream\nendobj\n', 'latin1'),
+    ]);
+    expect(pdfRefusal(two)).toBe('too_large_unpacked');
+    // A packed stream inside the limit is fine, and the text is read.
+    const fine = pdfOf('Harmless', { dictionary: '<< /Length LENGTH /Filter /FlateDecode >>', data: deflateSync(Buffer.alloc(1024)) });
+    expect(pdfRefusal(fine)).toBeUndefined();
+    expect(await pdfText(fine, limits(10_000))).toMatchObject({ text: expect.stringContaining('Harmless') });
+  });
+
+  it('refuses a PDF it cannot bound: LZW or run-length, a damaged stream, encryption', () => {
+    const withStream = (dictionary: string, data: Buffer) => pdfOf('x', { dictionary, data });
+    expect(pdfRefusal(withStream('<< /Length LENGTH /Filter /LZWDecode >>', Buffer.from('abc')))).toBe('unsupported_compression');
+    expect(pdfRefusal(withStream('<< /Length LENGTH /Filter [/RunLengthDecode] >>', Buffer.from('abc')))).toBe('unsupported_compression');
+    expect(pdfRefusal(withStream('<< /Length LENGTH /Filter /FlateDecode >>', Buffer.from('not deflate at all')))).toBe('damaged');
+    expect(pdfRefusal(Buffer.from(pdfOf('x').toString('latin1').replace('/Root 1 0 R', '/Root 1 0 R /Encrypt 9 0 R'), 'latin1'))).toBe('encrypted');
   });
 });
 
@@ -266,7 +360,7 @@ describe('dalux_show_attachments through the gateway', () => {
     const first = shown[1] as { data: string; mimeType: string };
     expect(first.mimeType).toBe('image/jpeg');
     expect(decodeShown(first.data).height).toBe(1568);
-    // The PNG snapshot is small, so it is passed on byte for byte.
+    // The PNG snapshot is small, so it stays a PNG (decoded and encoded again: the same pixels, no other chunks).
     const last = shown[6] as { data: string; mimeType: string };
     expect(last.mimeType).toBe('image/png');
     expect(Buffer.from(last.data, 'base64').equals(snapshot)).toBe(true);

@@ -1,10 +1,10 @@
-import { getDocumentProxy, extractText } from 'unpdf';
 import type { DaluxClient } from './client.js';
 import { fetchPages, MAX_PAGES_LIMIT } from './pagination.js';
 import { encodePathParam } from '../path-params.js';
 import { requireBoxPro } from './license.js';
 import { FILE_DELETED_MESSAGE, fileMetadata, revisionOf, type FileRef } from './file-links.js';
 import { DEFAULT_MAX_EDGE, ImageNotReadableError, prepareImage, sniffType } from './media.js';
+import { MAX_PDF_PAGES, PDF_REFUSAL_TEXTS, pdfText } from './pdf.js';
 
 /**
  * Showing photos, drawings and documents in the conversation: the bytes are fetched from Dalux, made ready for an AI
@@ -192,10 +192,12 @@ export async function showAttachments(client: DaluxClient, input: ShowAttachment
   const missing = wanted ? [...wanted].filter(id => !candidates.some(c => c.entry.attachmentId === id)) : [];
 
   const blocks: ShownBlock[] = [];
-  const budget = {
+  const budget: Budget = {
     images: Math.min(input.maxImages ?? DEFAULT_MAX_IMAGES, MAX_IMAGES_LIMIT),
     imageBytes: MAX_TOTAL_IMAGE_BYTES,
     chars: Math.min(input.maxDocumentChars ?? DEFAULT_MAX_DOCUMENT_CHARS, MAX_DOCUMENT_CHARS_LIMIT),
+    pages: MAX_PDF_PAGES,
+    deadline,
   };
   let position = 0;
   for (const candidate of chosen) {
@@ -259,6 +261,10 @@ interface Budget {
   images: number;
   imageBytes: number;
   chars: number;
+  /** PDF pages left for this answer. */
+  pages: number;
+  /** When the whole answer must be done (Date.now() ms). */
+  deadline: number;
 }
 
 /** Turn one downloaded file into blocks: an image, a PDF's text, or a reason it is not shown. */
@@ -315,12 +321,21 @@ async function showBytes(
       entry.reason = 'text limit reached';
       return;
     }
-    const pdf = await pdfText(bytes, budget.chars);
+    if (budget.pages === 0) {
+      entry.reason = 'page limit of this answer reached';
+      return;
+    }
+    const pdf = await pdfText(bytes, { chars: budget.chars, pages: budget.pages, deadline: budget.deadline });
     if (!pdf) {
       entry.reason = 'the PDF could not be read';
       return;
     }
+    if ('refused' in pdf) {
+      entry.reason = pdf.refused === 'time_limit' ? 'reading the PDF took too long' : PDF_REFUSAL_TEXTS[pdf.refused];
+      return;
+    }
     entry.pages = pdf.pages;
+    budget.pages = Math.max(0, budget.pages - pdf.pagesRead);
     if (pdf.text.trim() === '') {
       entry.reason = 'the PDF has no text layer (a scan or a drawing)';
       return;
@@ -341,36 +356,6 @@ function captionOf(label: string, entry: ShownEntry): string {
   if (entry.created) parts.push(`added ${entry.created}`);
   parts.push(`attachmentId ${entry.attachmentId}`);
   return parts.join(' · ');
-}
-
-/** The text of a PDF, at most `maxChars`; undefined when it cannot be read. */
-export async function pdfText(
-  bytes: Uint8Array,
-  maxChars: number,
-): Promise<{ text: string; pages: number; truncated: boolean } | undefined> {
-  try {
-    // A copy: the PDF reader takes over the buffer it gets. verbosity 0: never a warning on stdout (stdio transport).
-    const document = await getDocumentProxy(new Uint8Array(bytes), { verbosity: 0 });
-    try {
-      const { totalPages, text: pages } = await extractText(document, { mergePages: false });
-      let out = '';
-      let truncated = false;
-      for (const [index, page] of pages.entries()) {
-        const next = `${pages.length > 1 ? `[page ${index + 1}]\n` : ''}${page.trim()}\n`;
-        if (out.length + next.length > maxChars) {
-          out += next.slice(0, Math.max(0, maxChars - out.length));
-          truncated = true;
-          break;
-        }
-        out += next;
-      }
-      return { text: out.trimEnd(), pages: totalPages, truncated };
-    } finally {
-      await (document as { destroy?: () => Promise<void> }).destroy?.().catch(() => undefined);
-    }
-  } catch {
-    return undefined;
-  }
 }
 
 export interface ShowFileInput extends FileRef {
@@ -402,6 +387,8 @@ export async function showFile(client: DaluxClient, input: ShowFileInput): Promi
     images: 1,
     imageBytes: MAX_TOTAL_IMAGE_BYTES,
     chars: Math.min(input.maxDocumentChars ?? DEFAULT_MAX_DOCUMENT_CHARS, MAX_DOCUMENT_CHARS_LIMIT),
+    pages: MAX_PDF_PAGES,
+    deadline: Date.now() + CALL_DEADLINE_MS,
   };
   const kind = sniffType(bytes);
   if (kind === 'unknown' && TEXT_TYPE.test(contentType) && !client.redactor.matchesBytes(bytes)) {
