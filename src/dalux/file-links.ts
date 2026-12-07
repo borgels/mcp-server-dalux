@@ -55,7 +55,7 @@ export interface FileRef {
 }
 
 /** The file's metadata as Dalux gives it (only the fields used here). */
-interface FileMetadata {
+export interface FileMetadata {
   fileRevisionId?: unknown;
   fileName?: unknown;
   fileSize?: unknown;
@@ -67,7 +67,7 @@ function filePath(input: { projectId: string; fileAreaId: string; fileId: string
   return `/projects/${encodePathParam(input.projectId, 'projectId')}/file_areas/${encodePathParam(input.fileAreaId, 'fileAreaId')}/files/${encodePathParam(input.fileId, 'fileId')}`;
 }
 
-async function fileMetadata(client: DaluxClient, input: FileRef): Promise<FileMetadata> {
+export async function fileMetadata(client: DaluxClient, input: FileRef): Promise<FileMetadata> {
   const answer = await client.get<{ data?: FileMetadata } | FileMetadata | null>(`/5.0${filePath(input)}`);
   const record = answer && typeof answer === 'object' ? answer : {};
   const data = 'data' in record && record.data && typeof record.data === 'object' ? record.data : record;
@@ -89,7 +89,7 @@ function downloadName(value: unknown): string {
 }
 
 /** The revision asked for, or the file's current one. */
-function revisionOf(input: FileRef, metadata: FileMetadata): string {
+export function revisionOf(input: FileRef, metadata: FileMetadata): string {
   const revision = input.fileRevisionId ?? idText(metadata.fileRevisionId);
   if (revision === undefined) {
     throw new Error('Dalux gave no revision for the file; pass fileRevisionId from dalux_list_files.');

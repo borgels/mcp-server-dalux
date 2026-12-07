@@ -78,6 +78,28 @@ import {
 import { actFor, adminRefusal, ownAmong, projectsOfPerson, withActingUser, withDefaultAdmin } from '../dalux/act-for.js';
 import { DaluxRefusalError } from '../dalux/refusal.js';
 import type { ActAs } from '../act-as.js';
+import {
+  DEFAULT_MAX_IMAGES,
+  MAX_IMAGES_LIMIT,
+  showAttachments,
+  showFile,
+  shownContentOf,
+  type ShownBlock,
+} from '../dalux/show.js';
+import { DEFAULT_MAX_EDGE, MAX_MAX_EDGE, MIN_MAX_EDGE } from '../dalux/media.js';
+
+/** Audit details of a shown answer: counts and bytes only, never a name or content. */
+function shownAuditDetails(result: unknown): Record<string, number> {
+  const value = (result ?? {}) as { attachments?: Array<{ shown?: unknown; sizeBytes?: unknown }>; shown?: unknown; sizeBytes?: unknown };
+  const entries = Array.isArray(value.attachments) ? value.attachments : [value];
+  const blocks = shownContentOf(result) ?? [];
+  return {
+    shownImages: entries.filter(entry => entry.shown === 'image').length,
+    notShown: entries.filter(entry => !entry.shown).length,
+    sizeBytes: entries.reduce((sum, entry) => sum + (typeof entry.sizeBytes === 'number' ? entry.sizeBytes : 0), 0),
+    imageBytes: blocks.reduce((sum, block) => sum + (block.type === 'image' ? Math.floor((block.data.length * 3) / 4) : 0), 0),
+  };
+}
 
 const MAX_ID_LENGTH = 200;
 const MAX_PAGE_LINK_LENGTH = 2000;
@@ -962,6 +984,78 @@ export const DALUX_TOOLS: DaluxToolDefinition[] = [
     },
   }),
   defineTool({
+    name: 'dalux_show_attachments',
+    title: 'Show Photos and Attachments (Dalux Field)',
+    description:
+      'Show the photos and attachments on one task, defect (mangel), safety issue or approval (taskId), or on one form or checklist (formId), in the conversation, so you can look at and describe them. Photos (JPEG/PNG) come back as images, scaled down (long edge maxEdge, default 1568 px) and without their metadata, up to maxImages per answer (default 5, max 10); drawing snapshots of the location come too. PDFs and other documents are not read: they are listed by name, to be opened in Dalux. The answer lists every attachment with its attachmentId, file name, field and date, and why one is not shown (image limit, not an image); pass attachmentIds to show the remaining images in another call. For the photos of an inspection or test plan registration, use the registration’s formId. Works with Dalux Field alone (no Box Pro needed).',
+    inputShape: {
+      projectId: projectIdSchema,
+      taskId: idSchema.optional().describe('The task (defect, safety issue, approval …). Give taskId or formId.'),
+      formId: idSchema.optional().describe('The form or checklist, also of a plan registration. Give taskId or formId.'),
+      attachmentIds: z
+        .array(idSchema)
+        .min(1)
+        .max(50)
+        .optional()
+        .describe('Only these attachments (attachmentId from an earlier answer or a list of attachments; location-<n> for a drawing snapshot).'),
+      maxImages: z
+        .number()
+        .int()
+        .min(1)
+        .max(MAX_IMAGES_LIMIT)
+        .optional()
+        .describe(`Most images in this answer (default ${DEFAULT_MAX_IMAGES}, max ${MAX_IMAGES_LIMIT}).`),
+      maxEdge: z
+        .number()
+        .int()
+        .min(MIN_MAX_EDGE)
+        .max(MAX_MAX_EDGE)
+        .optional()
+        .describe(`Longest edge of a shown image in pixels (default ${DEFAULT_MAX_EDGE}).`),
+    },
+    annotations: READ_TOOL_ANNOTATIONS,
+    returnsDaluxContent: true,
+    summary: 'Showed attachments.',
+    upstream: [
+      read('/3.4/projects/{projectId}/tasks/{taskId}'),
+      read('/1.3/projects/{projectId}/forms/{formId}'),
+      read('/1.1/projects/{projectId}/tasks/attachments'),
+      read('/2.1/projects/{projectId}/forms/attachments'),
+      link('fileDownload'),
+    ],
+    handler: async (client, input) => showAttachments(client, input),
+    auditDetails: shownAuditDetails,
+  }),
+  defineTool({
+    name: 'dalux_show_file',
+    title: 'Show File (Dalux Box)',
+    description:
+      'Show one Box file revision in the conversation when it is an image (JPEG/PNG), so you can look at it: it comes back as an image, scaled down (long edge maxEdge, default 1568 px). Other files (PDFs, models, DWG, Office files) are not read or downloaded: the answer gives their name and size, and you give the person a link with dalux_get_file_link (or read a text file with dalux_download_file). fileRevisionId defaults to the current revision.',
+    inputShape: {
+      projectId: projectIdSchema,
+      fileAreaId: idSchema,
+      fileId: idSchema,
+      fileRevisionId: idSchema.optional().describe('A revision from dalux_list_files; default the current one.'),
+      maxEdge: z
+        .number()
+        .int()
+        .min(MIN_MAX_EDGE)
+        .max(MAX_MAX_EDGE)
+        .optional()
+        .describe(`Longest edge of a shown image in pixels (default ${DEFAULT_MAX_EDGE}).`),
+    },
+    annotations: READ_TOOL_ANNOTATIONS,
+    returnsDaluxContent: true,
+    summary: 'Showed file.',
+    upstream: [
+      BOX_PRO_CHECK,
+      read('/5.0/projects/{projectId}/file_areas/{fileAreaId}/files/{fileId}'),
+      read('/2.0/projects/{projectId}/file_areas/{fileAreaId}/files/{fileId}/revisions/{fileRevisionId}/content'),
+    ],
+    handler: async (client, input) => showFile(client, input),
+    auditDetails: shownAuditDetails,
+  }),
+  defineTool({
     name: 'dalux_list_companies',
     title: 'List Companies (Dalux)',
     description:
@@ -1384,10 +1478,14 @@ export const OUTPUT_NOT_IN_FORM_NOTE =
  * only, because a client that has the form refuses a successful answer without structuredContent.
  */
 export function mcpToolResult(tool: DaluxToolDefinition, data: unknown) {
-  const content: Array<{ type: 'text'; text: string }> = [{ type: 'text', text: compactJson(data) }];
+  const content: Array<{ type: 'text'; text: string } | Extract<ShownBlock, { type: 'image' }>> = [
+    { type: 'text', text: compactJson(data) },
+  ];
   if (tool.returnsDaluxContent) {
     content.push({ type: 'text', text: UNTRUSTED_RESULT_NOTE });
   }
+  // Photos and document text to show (dalux_show_*): after the data, each image behind its caption.
+  content.push(...(shownContentOf(data) ?? []));
   if (!tool.outputSchema) return { content };
   if (!tool.outputSchema.safeParse(data).success) {
     return { isError: true, content: [{ type: 'text' as const, text: OUTPUT_NOT_IN_FORM_NOTE }, ...content] };

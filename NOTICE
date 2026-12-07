@@ -7,3 +7,8 @@ Functional Source License, Version 1.1, ALv2 Future License
 
 Versions released before 0.5.0 were licensed under the Apache License,
 Version 2.0, and remain available under that license.
+
+The built package (dist/) bundles jpeg-js (BSD 3-Clause; its decoder Apache
+License 2.0 and its encoder BSD 3-Clause, Adobe Systems) and pngjs (MIT) into
+the worker that decodes and scales images. Their copyright notices and license
+texts are in THIRD_PARTY_LICENSES.txt, which is part of the package.

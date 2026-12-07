@@ -1,5 +1,42 @@
 # Changelog
 
+## 0.10.0
+
+- **Photos in the conversation** (#95): `show_attachments` shows the photos
+  on one task or defect (`taskId`) or one form or checklist (`formId`, also a
+  plan registration's form) as MCP `image` content, so the AI can look at
+  them and the person sees them: upright from the EXIF orientation, scaled to
+  `maxEdge` (default 1568 px), without metadata (a PNG is decoded and encoded
+  again too, so no text, Exif or XMP chunk goes on), at most `maxImages`
+  (default 5, max 10) and 4 MB per answer, and at most 24 megapixels (refused
+  as too large from the header), each behind a caption with its
+  `attachmentId`. Drawing snapshots of the location come too. PDFs and other
+  documents are listed by name and not downloaded. Dalux Field alone is
+  enough (form and task attachments do not need Box Pro).
+- `show_file` shows one Box file revision when it is an image; other files are
+  not downloaded, and the answer gives name and size and points to
+  `get_file_link`. Reading a PDF's text is left for a later version (#97).
+- Images are decoded and scaled in a worker thread, one at a time per
+  process: `resourceLimits` on its heap, an absolute ceiling on the process's
+  resident memory (the memory when the queue was last empty plus 640 MB; new
+  images refused above it, a running one stopped when it passes it), 10 s per
+  image and the call's deadline, the next image only after the previous
+  worker has exited, and at most 24 waiting. The worker is bundled into the
+  package's code and started from a `data:` URL (no file of its own at run
+  time, also when a host bundles the package), with Node's built-in modules
+  only and an empty environment.
+- Nothing is kept: each file is fetched, prepared in memory and let go; the
+  whole API key in a file's bytes withholds it. Audit gets counts and sizes
+  only.
+- Gateway: `callTool` returns the shown blocks in a new optional field
+  `shown` (text and image, in order), apart from `content`, so hosts that
+  read text only are unaffected. Image data is not redacted or changed; text
+  in `shown` is.
+- New dependencies, pure JavaScript and bundled into the worker: `jpeg-js`
+  and `pngjs`. Their license texts are in THIRD_PARTY_LICENSES.txt (NOTICE).
+- Key admission also refuses a key that shares a piece with zod's own words
+  in an invalid-input answer ("received undefined").
+
 ## 0.9.0
 
 - **What has happened since a date** (#90): `project_changes_since` counts,

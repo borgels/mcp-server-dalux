@@ -29,6 +29,30 @@
  */
 import { FIXED_CORPUS } from './fixed-corpus.generated.js';
 
+/**
+ * The words of zod's own messages in an invalid-input answer ("Invalid input: expected string, received undefined").
+ * They are not string literals of ours, so they are listed here to be in FIXED_CORPUS like our own texts.
+ */
+export const VALIDATION_TEXTS: readonly string[] = [
+  'Invalid input: expected string, received undefined',
+  'Invalid input: expected number, received undefined',
+  'Invalid input: expected boolean, received undefined',
+  'Invalid input: expected array, received undefined',
+  'Invalid input: expected object, received undefined',
+  'received null',
+  'received string',
+  'received number',
+  'received boolean',
+  'received object',
+  'received array',
+  'Unrecognized key',
+  'Unrecognized keys',
+  'Invalid option: expected one of',
+  'Too small: expected',
+  'Too big: expected',
+  'Invalid string: must match pattern',
+];
+
 export const MIN_KEY_LENGTH = 16;
 export const KEY_FRAGMENT_LENGTH = 6;
 export const KEY_REFUSED = 'The key was refused: it is too short, or it shares text with this server’s own texts.';

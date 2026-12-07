@@ -30,6 +30,8 @@ A [Model Context Protocol](https://modelcontextprotocol.io) server for the [Dalu
 | `dalux_list_file_areas`, `dalux_list_folders`, `dalux_list_files`, `dalux_list_version_sets` | Box structure and file metadata (`includeProperties` adds file properties to file lists). |
 | `dalux_download_file` | Content of one file revision (size-capped). |
 | `dalux_get_file_link` | A short-lived link, given by an embedding host, that streams a file revision to the person (no size cap). Only with `./gateway` and a `fileLinks` hook. |
+| `dalux_show_attachments` | The photos and attachments on one task or defect (`taskId`) or one form or checklist (`formId`, also a plan registration's form), shown in the conversation: photos as MCP `image` content (JPEG/PNG, upright, scaled to `maxEdge`, default 1568 px, without metadata; up to `maxImages`, default 5, max 10), and the location's drawing snapshots. PDFs and other documents are listed by name, to be opened in Dalux. Lists every attachment and why one is not shown. Dalux Field only (no Box Pro). See [Photos and files in the conversation](#photos-and-files-in-the-conversation). |
+| `dalux_show_file` | One Box file revision shown in the conversation when it is an image (`image` content). Other files are not downloaded: the answer gives name and size and points to `dalux_get_file_link`. |
 | `dalux_list_companies` | Companies on a project or in the company catalog. |
 | `dalux_list_property_mappings` | Property and metadata fields with their allowed values: file properties for a folder or file (Box), project metadata (for new projects or one project), company catalog metadata. |
 | `dalux_upload_file` *(write)* | Upload a new file or a new revision. |
@@ -103,6 +105,19 @@ claude mcp add --transport http dalux http://127.0.0.1:3000/mcp \
 ```
 
 Clients send `Authorization: Bearer <MCP_HTTP_TOKEN>`. The server will not start on a non-loopback address without a token of at least 32 characters. It does not terminate TLS; run it behind a reverse proxy or gateway that does.
+
+### Photos and files in the conversation
+
+`dalux_show_attachments` and `dalux_show_file` let the AI look at photos and drawings, and let the person see them in the conversation, instead of handing out links.
+
+- **Images** are returned as MCP `image` content (`{ type: 'image', data, mimeType }`), each behind a short text caption with its name, field, date and `attachmentId`. JPEG and PNG only (recognised by their bytes): decoded, turned upright from the EXIF orientation, scaled down by area averaging so the long edge is at most `maxEdge` (default 1568 px, what vision models use without scaling again) and encoded again as JPEG (quality lowered, then size, until it is at most 1 MB). Re-encoding drops all metadata, GPS included. A PNG is always decoded and encoded again: as PNG when it already fits (only the pixels go on, never text, Exif or XMP chunks), otherwise as JPEG. Images over 24 megapixels (read from the file's header before decoding) are refused as too large. One answer holds at most `maxImages` (default 5, max 10) and 4 MB of images; the rest are listed with the reason, and a photo over the limit is not downloaded.
+- **PDFs and other documents** are not read: they are listed by name (`show_file` also gives the size from Dalux's metadata), to be opened in Dalux or through `dalux_get_file_link`, and they are not downloaded. Reading a PDF's text is planned for a later version (#97).
+- **A worker thread.** Every process works on all callers' files, so images are decoded and scaled in a worker thread, one at a time per process (`src/dalux/sandbox.ts`): `resourceLimits` on its heap; an absolute ceiling on the process's resident memory (the memory when the queue was last empty, plus 640 MB; a new image waits up to 2 seconds for memory to come back and is then refused as busy, and a running one is stopped when it passes it, watched every 10 ms); 10 seconds per image and the call's own deadline; the next image starts only once the previous worker has exited; at most 24 images wait, more are refused as busy. A crafted image can neither take the process's memory nor hold up its event loop. The worker is bundled with its libraries into the package's code and started from a `data:` URL, so it needs no file of its own at run time, also when a host bundles this package; it gets Node's built-in modules only and an empty environment.
+- **Nothing is kept.** Every file is fetched, prepared in memory and let go before the next one; nothing is written to disk or cached. The whole API key in a file's bytes (before and after re-encoding) withholds that file.
+- **Audit** records counts and sizes only (`shownImages`, `notShown`, `sizeBytes`, `imageBytes`), never a file name or content.
+- **Embedding:** `callTool` returns the shown blocks in `shown` (text and image, in order), separate from `content`, so a host that only reads text is unaffected; a host passes `shown` on after `content`. Text in `shown` is redacted like the rest of the result; image data is never changed.
+- **Where to find them:** task attachments and form attachments are project-wide lists in the Dalux Build API (4.15), so the tool reads the whole list (up to 40 × 25 pages, within 150 seconds) and keeps those of the task or form.
+- **Licenses:** the bundled jpeg-js and pngjs are listed in NOTICE, with their license texts in THIRD_PARTY_LICENSES.txt (also in `dist/`).
 
 ## Configuration
 

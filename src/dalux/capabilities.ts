@@ -343,6 +343,37 @@ export const DALUX_CAPABILITIES: DaluxCapability[] = [
     keywords: ['link', 'download', 'hent', 'fil', 'tegning', 'drawing', 'model', 'large', 'stor'],
   },
   {
+    id: 'dalux_show_attachments',
+    title: 'Show Photos and Attachments (Dalux Field)',
+    description:
+      'Show the photos and attachments on one task/defect (taskId) or one form/checklist (formId) in the conversation: photos as images (scaled down, without metadata, up to maxImages per answer) and drawing snapshots of the location. PDFs and other documents are listed by name, to be opened in Dalux. Lists every attachment and why one is not shown. Dalux Field alone is enough.',
+    risk: 'read',
+    examples: [
+      { projectId: '100000000000000001', taskId: '5001' },
+      { projectId: '100000000000000001', formId: '7001', maxImages: 3 },
+    ],
+    identifierFormats: [
+      'taskId from dalux_list_tasks or dalux_task_overview; formId from dalux_list_forms, or a plan registration’s formId',
+      'attachmentId from an earlier answer or a list of attachments; location-<n> for a drawing snapshot',
+    ],
+    safetyNotes: [
+      'Photos can show people and places: show them to the person who asked, and describe only what is needed.',
+      'More attachments than maxImages: ask for the rest with attachmentIds in another call.',
+    ],
+    keywords: ['foto', 'fotos', 'billede', 'billeder', 'photo', 'image', 'vis', 'show', 'mangel', 'defect', 'tjekliste', 'checklist', 'formular', 'bilag', 'attachment', 'kontrolplan'],
+  },
+  {
+    id: 'dalux_show_file',
+    title: 'Show File (Dalux Box)',
+    description:
+      'Show one Box file revision in the conversation when it is an image (scaled down). Other files are not read: give a link with dalux_get_file_link instead.',
+    risk: 'read',
+    examples: [{ projectId: '100000000000000001', fileAreaId: '42', fileId: '99' }],
+    identifierFormats: ['projectId, fileAreaId, fileId, fileRevisionId (optional) — from dalux_list_files'],
+    safetyNotes: ['Check fileSize in dalux_list_files first; large files are refused at the download limit.'],
+    keywords: ['vis', 'show', 'billede', 'image', 'foto', 'photo', 'tegning', 'drawing', 'fil', 'file'],
+  },
+  {
     id: 'dalux_list_companies',
     title: 'List Companies (Dalux)',
     description:
