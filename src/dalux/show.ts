@@ -3,8 +3,12 @@ import { fetchPages, MAX_PAGES_LIMIT } from './pagination.js';
 import { encodePathParam } from '../path-params.js';
 import { requireBoxPro } from './license.js';
 import { FILE_DELETED_MESSAGE, fileMetadata, revisionOf, type FileRef } from './file-links.js';
-import { DEFAULT_MAX_EDGE, ImageNotReadableError, prepareImage, sniffType } from './media.js';
+import { DEFAULT_MAX_EDGE, sniffType, type PreparedImage } from './media.js';
+import { runSandboxed } from './sandbox.js';
 import { MAX_PDF_PAGES, PDF_REFUSAL_TEXTS, pdfText } from './pdf.js';
+
+/** Time to prepare one image (a 24 MP photo takes about a second). */
+const IMAGE_TIME_LIMIT_MS = 10_000;
 
 /**
  * Showing photos, drawings and documents in the conversation: the bytes are fetched from Dalux, made ready for an AI
@@ -288,13 +292,21 @@ async function showBytes(
       entry.reason = 'image limit reached';
       return;
     }
-    let image;
-    try {
-      image = prepareImage(bytes, options.maxEdge ?? DEFAULT_MAX_EDGE);
-    } catch (error) {
-      entry.reason = error instanceof ImageNotReadableError ? error.message : 'The image could not be read.';
+    // Decoded and scaled in the worker (src/dalux/sandbox.ts): a large or crafted image never holds up the process.
+    const outcome = await runSandboxed(
+      { kind: 'image', bytes, maxEdge: options.maxEdge ?? DEFAULT_MAX_EDGE },
+      { deadline: Math.min(budget.deadline, Date.now() + IMAGE_TIME_LIMIT_MS) },
+    );
+    if (!outcome.ok) {
+      entry.reason =
+        outcome.reason === 'time_limit'
+          ? 'preparing the image took too long'
+          : outcome.reason === 'memory'
+            ? 'the image needs more memory than allowed'
+            : (outcome.message ?? 'The image could not be read.');
       return;
     }
+    const image = outcome.value as PreparedImage;
     if (image.bytes.byteLength > budget.imageBytes) {
       entry.reason = 'size limit of this answer reached';
       return;
@@ -331,7 +343,7 @@ async function showBytes(
       return;
     }
     if ('refused' in pdf) {
-      entry.reason = pdf.refused === 'time_limit' ? 'reading the PDF took too long' : PDF_REFUSAL_TEXTS[pdf.refused];
+      entry.reason = PDF_REFUSAL_TEXTS[pdf.refused];
       return;
     }
     entry.pages = pdf.pages;

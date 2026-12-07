@@ -13,11 +13,18 @@
   the location come too. PDFs come as their text (`includeDocuments`,
   `maxDocumentChars`); other formats are listed with a reason. Dalux Field
   alone is enough (form and task attachments do not need Box Pro).
-- PDFs are read within limits, as every caller's files share the process:
-  compressed streams are unpacked first with a 64 MB ceiling in total (a PDF
-  over it, damaged, with LZW or run-length compression, or encrypted is listed
-  with the reason), then page by page up to the character limit, at most 100
-  pages per answer and 20 seconds per file.
+- Files from callers are worked on in a worker thread, one at a time per
+  process, as every caller's files share the process: `resourceLimits` on
+  its heap, a watch on the process's resident memory (terminated at +640 MB,
+  since the decoders' buffers live outside the heap) and the time limit
+  (20 s per PDF, 10 s per image, and the call's deadline). Neither memory nor
+  the event loop of the process is held by a crafted file. In the worker,
+  PDFs first pass a cheap filter that unpacks every compressed stream against
+  a 64 MB ceiling in total (streams bounded by `/Length`, also indirect;
+  `#` escapes in names decoded; an indirect `/Filter` looked up; every Flate
+  stage of a chain counted; unknown length, LZW, run-length, ASCII filters,
+  Crypt and encryption refused with the reason), then the text page by page
+  up to the character limit and at most 100 pages per answer.
 - `show_file` shows one Box file revision: an image as `image` content, a PDF
   or text file as its text; other formats point to `get_file_link`.
 - Nothing is kept: each file is fetched, prepared in memory and let go; the
