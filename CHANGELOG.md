@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.6.2
+
+- Redaction of answers: only whole secrets and their encoded forms (as they
+  are, URL-encoded, JSON-escaped) are removed from what goes back to the
+  caller: results, their data, error texts, downloaded, streamed and exported
+  files, a file's name, type and size, and the ids handed to the `fileLinks`
+  hook. Dalux's data is otherwise passed on as it came, and a result is
+  withheld, a stream stopped or a file left out only when it still holds a
+  whole secret. Pieces of a secret are redacted only in audit records, log
+  lines and construction errors (`SecretRedactor.forRecords`).
+- `SecretRedactor.byteScanner` and `matchesBytes` look for whole secrets
+  only; the stream holds back the longest whole form less one byte between
+  chunks, so a key split across chunks is still seen before any of it is
+  passed on.
+- `SecretRedactor.addDerived`: a value derived from a secret and something
+  that is not secret (base64 of `id:secret`, say) is matched whole only.
+- When one secret contains another, the longer one is replaced first.
+- New `test/gateway-whole-secret.test.ts`.
+
 ## 0.6.1
 
 - No stored answers: nothing Dalux returns is kept between tool calls. The

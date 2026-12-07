@@ -2,7 +2,7 @@ import { resolve } from 'node:path';
 import { z } from 'zod/v4';
 import { DaluxClient, type DaluxClientOptions } from './dalux/client.js';
 import { ConfigError, readEnvString } from './config-env.js';
-import { failureMetadata, formatUnknownError, redactDeep, SecretRedactor, vendorRequestId, type FailureMetadata } from './errors.js';
+import { failureMetadata, formatUnknownError, redactDeep, SecretRedactor, vendorRequestId, type FailureMetadata, type Redactor } from './errors.js';
 import { fixedOutputs, withheldResult } from './fallbacks.js';
 import { admitsKey, keyRefusedText, leaksSecret, sealedError } from './key-admission.js';
 import { UNTRUSTED_CONTENT_NOTE } from './dalux/capabilities.js';
@@ -247,14 +247,16 @@ function requiredCredential(options: DaluxGatewayOptions, name: 'apiKey' | 'base
  */
 export function createDaluxGateway(options: DaluxGatewayOptions) {
   let apiKey: string | undefined;
-  let guard: SecretRedactor | undefined;
+  let guard: Redactor | undefined;
   // What the host gave, admitted or not: every error is masked against it.
   const given: unknown = (options as Partial<DaluxGatewayOptions> | undefined)?.apiKey;
   const secrets = typeof given === 'string' ? [given, given.trim()] : [];
   try {
     // Admission first, before a redactor is built from the key.
     apiKey = requiredCredential(options, 'apiKey');
-    guard = new SecretRedactor().addSecret(apiKey);
+    // Our own fixed texts, the configured paths, the tool list and a construction error are checked by piece
+    // (forRecords): none of them holds text from a caller or from the system.
+    guard = new SecretRedactor().addSecret(apiKey).forRecords;
     // The fixed outputs of the sink check (src/fallbacks.ts) must hold no piece of the key.
     if (leaksSecret(fixedOutputs(), guard)) {
       throw new ConfigError(keyRefusedText(apiKey));
@@ -267,7 +269,7 @@ export function createDaluxGateway(options: DaluxGatewayOptions) {
     // Only the directory is read here (the delivery settings stay unread under a host policy).
     const exportDir = readEnvString('DALUX_EXPORT_DIR') ?? defaultExportDir();
     paths.push(exportDir, resolve(exportDir));
-    if (paths.some(path => leaksSecret(path, guard as SecretRedactor))) {
+    if (paths.some(path => leaksSecret(path, guard as Redactor))) {
       throw new ConfigError(keyRefusedText(apiKey));
     }
     const gateway = buildDaluxGateway(options, apiKey);
@@ -332,6 +334,9 @@ function buildDaluxGateway(options: DaluxGatewayOptions, apiKey: string) {
       // redacted: Dalux's data can echo the key, and so can an error. Redacted first, as data and depth-limited, and
       // only then copied as JSON, so no key is serialised and no deep value can exhaust the stack. The outer pass is
       // the final one, over the assembled result with its depth placeholders.
+      // Only a whole secret (as it is, URL-encoded or JSON-escaped) is matched here, never a piece of one: the
+      // system's data is passed on as it came, and a text that only shares some characters with the key is ordinary
+      // data. Pieces are redacted in audit records only (SecretRedactor.forRecords).
       return underPolicy(() =>
         runCall(toolName, input, context).then(
           result => {
@@ -343,8 +348,8 @@ function buildDaluxGateway(options: DaluxGatewayOptions, apiKey: string) {
                   JSON.parse(JSON.stringify(redactDeep(redactDeep(result, redactor), redactor))) as GatewayToolResult,
                 ),
               );
-              // The sink check, as the very last step: a result that holds a piece of the key anywhere, outer fields
-              // included, is withheld whole. It covers the JSON in the text as well.
+              // The sink check, as the very last step: a result that still holds the whole key anywhere, outer
+              // fields included, is withheld whole. It covers the JSON in the text as well.
               return leaksSecret(final, redactor) ? withheldResult() : final;
             } catch {
               return withheldResult();
@@ -396,7 +401,8 @@ function buildDaluxGateway(options: DaluxGatewayOptions, apiKey: string) {
         openDaluxFile(c, i as unknown as GatewayFileRequest),
       )) as OpenedFile;
       // Everything that leaves besides the checked bytes, checked: the name and type go to the person's browser as
-      // headers, and one that holds a piece of the key is replaced by a fixed value built from nothing.
+      // headers, and one that holds the whole key is replaced by a fixed value built from nothing. A name or type that
+      // only shares some characters with the key is Dalux's data and is passed on as it came.
       const fileName = leaksSecret(opened.fileName, redactor) ? FALLBACK_FILE_NAME : opened.fileName;
       const contentType = leaksSecret(opened.contentType, redactor) ? 'application/octet-stream' : opened.contentType;
       return {

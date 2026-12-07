@@ -1,6 +1,8 @@
-// One property, proved through every channel at once: no piece of an instance's key (six characters or more)
-// reaches a host result, a thrown error or an audit record. The key has a quote and a backslash, so a form that
-// is serialised before it is redacted would show; Dalux echoes the key whole, in fragments, in object keys, in
+// One property, proved through every channel at once: an instance's key never reaches a host result, a thrown
+// error or an audit record. A result is matched against the whole key only (a piece of it in Dalux's data is passed
+// on as it came, see test/gateway-whole-secret.test.ts); an error quotes nothing from Dalux, so it holds no piece
+// either; an audit record has every piece (six characters or more) redacted. The key has a quote and a backslash, so
+// a form that is serialised before it is redacted would show; Dalux echoes the key whole, in fragments, in object keys, in
 // error bodies and codes, in a redirect's Location, in an over-limit body and in a failed part of a combined read;
 // the environment holds it where a number or a switch was expected.
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -46,6 +48,12 @@ function leaks(value: unknown): string[] {
   return [...found];
 }
 
+/** Whether the whole key is found anywhere in `value`, raw or serialised. */
+function holdsKey(value: unknown): boolean {
+  const escaped = JSON.stringify(KEY).slice(1, -1);
+  return [...strings(value), JSON.stringify(value) ?? ''].some(text => text.includes(KEY) || text.includes(escaped));
+}
+
 const json = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...headers } });
 
@@ -78,7 +86,7 @@ const upstream: typeof fetch = async input => {
   }
 };
 
-describe('no piece of the key leaves an instance', () => {
+describe('the key never leaves an instance', () => {
   it('holds for every channel: results, errors, nested failures and audit records', async () => {
     const records: unknown[] = [];
     const gw = createDaluxGateway({
@@ -100,7 +108,11 @@ describe('no piece of the key leaves an instance', () => {
     expect(combined.isError).toBeUndefined();
     expect(combined.structuredContent).toMatchObject({ metadata: { error: 'Dalux API request failed with HTTP 401' } });
     expect(records.length).toBeGreaterThan(10);
-    expect(leaks(results)).toEqual([]);
+    // The whole key is gone from every result. The piece Dalux echoed in its data is passed on as it came.
+    expect(holdsKey(results)).toBe(false);
+    expect(results[0]?.structuredContent).toEqual({ data: { taskId: 'echo', subject: '‹redacted›', '‹redacted›': FRAGMENT } });
+    // An error quotes nothing from Dalux, and a record has every piece redacted.
+    expect(leaks(results.filter(result => result.isError))).toEqual([]);
     expect(leaks(records)).toEqual([]);
   });
 
@@ -117,7 +129,9 @@ describe('no piece of the key leaves an instance', () => {
       }
       delete process.env[name];
     }
-    expect(leaks(answers)).toEqual([]);
+    // An error about the environment holds no piece of the key; a result that ran holds no whole key.
+    expect(leaks(answers.filter(answer => typeof answer === 'string' || (answer as GatewayToolResult).isError))).toEqual([]);
+    expect(holdsKey(answers)).toBe(false);
   });
 });
 
@@ -147,7 +161,7 @@ describe('the data in the text block', () => {
     expect(data).not.toContain('\n');
     expect(data).toContain(PROJECT);
     expect(data).toContain('‹redacted›');
-    expect(leaks(result)).toEqual([]);
+    expect(holdsKey(result)).toBe(false);
   });
 
   it('gives a client that reads only the text the project name', async () => {

@@ -94,7 +94,7 @@ export interface DownloadFileInput {
   maxBytes?: number;
 }
 
-/** The fixed text for a file whose bytes contain the API key, or a piece of it. */
+/** The fixed text for a file whose bytes contain the whole API key. */
 export const DOWNLOAD_REFUSED = 'The file contains text that matches the API key, so it is not returned.';
 
 export async function downloadFile(client: DaluxClient, input: DownloadFileInput): Promise<{

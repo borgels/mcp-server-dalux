@@ -977,8 +977,8 @@ describe('export workspace', () => {
   });
 
   it('checks the final destination after a name collision, just before the move', async () => {
-    // A key with a piece of the free name `report-2.zip`, but none of `report.zip`.
-    const COLLIDING = 'Zq7pX2-rt-2.zipWb4TnR';
+    // A key that is in the free name `report-2.zip`, but not in `report.zip`.
+    const COLLIDING = 'report-2.zip';
     const check = new SecretRedactor().addSecret(COLLIDING);
     const workspace = await ExportWorkspace.create(join(dir, 'ws'), { freeBytes: plenty });
     writeFileSync(join(dir, 'ws', 'report.zip'), 'earlier');
@@ -995,13 +995,13 @@ describe('export workspace', () => {
   });
 
   it('checks the whole archive handed to the host, its size included, before the hook is called', async () => {
-    const SIZED = 'Zq7pX2-123456-Wb4TnR';
+    const SIZED = '12345678';
     const check = new SecretRedactor().addSecret(SIZED);
     const workspace = await ExportWorkspace.create(join(dir, 'ws'), { freeBytes: plenty });
     const hook = vi.fn(async () => ({ delivery: 'host' as const }));
     await expect(
       hostTarget(hook).deliver(
-        { path: join(workspace.dir, 'x.zip'), fileName: 'report.zip', sizeBytes: 123456, contentType: 'application/zip' },
+        { path: join(workspace.dir, 'x.zip'), fileName: 'report.zip', sizeBytes: 12345678, contentType: 'application/zip' },
         workspace,
         value => leaksSecret(value, check),
       ),
@@ -1089,7 +1089,7 @@ describe('export and the API key', () => {
     plans.items[0]!.name = `Zeta ${LEAKY}`;
     const forms = routes[`${P}/2.2/projects/${PROJECT}/forms`]!.json as { items: Array<{ data: any }> };
     forms.items[0]!.data.userDefinedFields.items[0].values = [{ text: `note ${LEAKY}` }];
-    routes[link(1, 'photo-a.JPEG')] = { bytes: Buffer.concat([photo(1), Buffer.from(LEAKY.slice(2, 14), 'latin1')]), contentType: 'image/jpeg' };
+    routes[link(1, 'photo-a.JPEG')] = { bytes: Buffer.concat([photo(1), Buffer.from(LEAKY, 'latin1')]), contentType: 'image/jpeg' };
 
     const seen: { fileName: string; entries: ZipEntry[] }[] = [];
     const hook = vi.fn(async (file: { path: string; fileName: string }) => {
@@ -1105,7 +1105,7 @@ describe('export and the API key', () => {
 
     const { fileName, entries } = seen[0]!;
     expect(fileName).toMatch(/^dalux-quality-plans-900000000000000001-\d{8}-\d{6}Z\.zip$/);
-    // The photo with a piece of the key is left out and listed as a failure.
+    // The photo with the key is left out and listed as a failure.
     expect(entries.map(entry => entry.name)).not.toContain('photos/test-tp-a/f-late-1.jpg');
     const index = zipJson(entries, 'index.json');
     expect(index.failures).toContainEqual(expect.objectContaining({ scope: 'photo', message: 'Left out: the file contains text that matches the API key.' }));
@@ -1119,6 +1119,24 @@ describe('export and the API key', () => {
       ...entries.map(entry => entry.data.toString('utf8')),
     ].join('\n');
     for (const piece of pieces(LEAKY)) expect(everything).not.toContain(piece);
+  });
+
+  it('keeps a photo that only shares some bytes with the key, as it came', async () => {
+    const routes = fixture();
+    const bytes = Buffer.concat([photo(1), Buffer.from(LEAKY.slice(2, 14), 'latin1'), Buffer.from(LEAKY.slice(0, -1), 'latin1')]);
+    routes[link(1, 'photo-a.JPEG')] = { bytes, contentType: 'image/jpeg' };
+    const seen: ZipEntry[][] = [];
+    const hook = vi.fn(async (file: { path: string }) => {
+      seen.push(readZip(file.path));
+      rmSync(file.path);
+      return { delivery: 'host' as const, url: 'https://files.example.test/x' };
+    });
+    delete process.env.DALUX_EXPORT_DELIVERY;
+    const { gw } = gatewayFor(routes, { apiKey: LEAKY, exportDelivery: hook });
+    const result = await gw.callTool('export_quality_plans', { projectId: PROJECT });
+    expect(result.isError, texts(result)).toBeFalsy();
+    const kept = seen[0]!.find(entry => entry.name === 'photos/test-tp-a/f-late-1.jpg');
+    expect(kept?.data.equals(bytes)).toBe(true);
   });
 });
 
@@ -1164,9 +1182,9 @@ describe('export names and CSV cells and the API key', () => {
     for (const piece of pieces(PLAN_VALUE)) expect(everything, piece).not.toContain(piece);
   });
 
-  it('names the archive without the project id when the id holds the key', async () => {
-    // A key that shares a piece of 6 with the project id (a whole id like it is refused by key admission).
-    // The result names the project id, so the sink check withholds it; the archive is still written and named.
+  it('names the archive with the project id when the id only shares a piece with the key', async () => {
+    // A key that shares a piece of 6 with the project id (a key that holds the whole id is refused by key admission).
+    // The id is the system's data: the result and the archive name carry it as it came.
     const seen: string[] = [];
     const hook = vi.fn(async (file: { path: string; fileName: string }) => {
       seen.push(file.fileName);
@@ -1176,8 +1194,9 @@ describe('export names and CSV cells and the API key', () => {
     delete process.env.DALUX_EXPORT_DELIVERY;
     const { gw } = gatewayFor(fixture(), { apiKey: 'qqqq-hhhh-x900000-jj', exportDelivery: hook });
     const result = await gw.callTool('export_quality_plans', { projectId: PROJECT });
-    expect(JSON.stringify(result)).not.toContain('900000');
-    expect(seen[0]).toMatch(/^dalux-quality-plans-project-\d{8}-\d{6}Z\.zip$/);
+    expect(result.isError, texts(result)).toBeFalsy();
+    expect(JSON.stringify(result)).toContain(PROJECT);
+    expect(seen[0]).toMatch(/^dalux-quality-plans-900000000000000001-\d{8}-\d{6}Z\.zip$/);
   });
 
   it('redacts CSV cells before they are escaped, so a key with quotes is not hidden by the escaping', async () => {
@@ -1201,10 +1220,7 @@ describe('export names and CSV cells and the API key', () => {
 });
 
 describe('round 6: entry paths and the archive name after concatenation', () => {
-  it('leaves out a photo whose whole entry path holds a piece of the key, though no part does alone', async () => {
-    // Each piece of 6 of this key spans the plan code and the registration id: only the whole path matches.
-    const SPANNING = 'Zq7pX2-tp-a/f-la-Wb4TnR';
-    const routes = fixture();
+  async function exportNames(apiKey: string) {
     const seen: { fileName: string; entries: ZipEntry[] }[] = [];
     const hook = vi.fn(async (file: { path: string; fileName: string }) => {
       seen.push({ fileName: file.fileName, entries: readZip(file.path) });
@@ -1212,24 +1228,37 @@ describe('round 6: entry paths and the archive name after concatenation', () => 
       return { delivery: 'host' as const, url: 'https://files.example.test/x' };
     });
     delete process.env.DALUX_EXPORT_DELIVERY;
-    const { gw } = gatewayFor(routes, { apiKey: SPANNING, exportDelivery: hook });
+    const { gw } = gatewayFor(fixture(), { apiKey, exportDelivery: hook });
     const result = await gw.callTool('export_quality_plans', { projectId: PROJECT });
     expect(result.isError, texts(result)).toBeFalsy();
     const { entries } = seen[0]!;
-    const names = entries.map(entry => entry.name);
-    // Paths of the other plan do not span the key and are kept.
+    return { result, entries, names: entries.map(entry => entry.name) };
+  }
+
+  it('leaves out a photo whose whole entry path holds the key, though no part does alone', async () => {
+    // The key spans the plan code, the registration id and the extension: only the whole path holds it.
+    const SPANNING = 'test-tp-a/f-late-1.jpg';
+    const { result, entries, names } = await exportNames(SPANNING);
+    // Paths that do not hold the key are kept.
     expect(names).toContain('photos/test-tp-z/f-b-1.webp');
-    expect(names.filter(name => name.startsWith('photos/test-tp-a/'))).toEqual([]);
+    expect(names).toContain('photos/test-tp-a/f-late-location-1.png');
+    expect(names).not.toContain('photos/test-tp-a/f-late-1.jpg');
     const index = zipJson(entries, 'index.json');
     expect(index.failures).toContainEqual({ scope: 'photo', target: 'photo', message: 'Left out: the file name matches the API key.' });
     const everything = [JSON.stringify(result), ...names, ...entries.map(entry => entry.data.toString('utf8'))].join('\n');
-    expect(everything).not.toContain('tp-a/f-la');
+    expect(everything).not.toContain(SPANNING);
+  });
+
+  it('keeps a photo whose entry path only shares a piece with the key', async () => {
+    const { names } = await exportNames('Zq7pX2-tp-a/f-la-Wb4TnR');
+    expect(names).toContain('photos/test-tp-a/f-late-1.jpg');
   });
 });
 
 describe('round 7: the finished files of the archive', () => {
-  it('leaves out an index file whose fixed CSV header holds a piece of the key, with a fixed note', async () => {
-    // Codex's counterexample: `kind,p` is in both CSV headers, not in any data.
+  it('keeps the index files when their fixed CSV header only shares a piece with the key', async () => {
+    // `kind,p` is in both CSV headers, not in any data: a text that only shares some characters with the key is
+    // ordinary text, and the files go into the archive as they are.
     const KIND = 'Zq7pX2-kind,p-Wb4TnR';
     const routes = fixture();
     const seen: { fileName: string; entries: ZipEntry[] }[] = [];
@@ -1244,11 +1273,12 @@ describe('round 7: the finished files of the archive', () => {
     expect(result.isError, texts(result)).toBeFalsy();
     const { fileName, entries } = seen[0]!;
     const names = entries.map(entry => entry.name);
-    expect(names).not.toContain('index.csv');
-    expect(names).not.toContain('registrations.csv');
-    expect(names).toContain('withheld.txt');
+    expect(names).toContain('index.csv');
+    expect(names).toContain('registrations.csv');
+    expect(names).not.toContain('withheld.txt');
     const everything = [fileName, JSON.stringify(result), ...names, ...entries.map(entry => entry.data.toString('utf8'))].join('\n');
-    for (let i = 0; i + 6 <= KIND.length; i += 1) expect(everything).not.toContain(KIND.slice(i, i + 6));
+    expect(everything).toContain('kind,p');
+    expect(everything).not.toContain(KIND);
   });
 });
 
@@ -1282,9 +1312,10 @@ describe('round 8 and 11: local paths and the finished archive', () => {
     expect(existsSync(join(dir, 'A6xK8z'))).toBe(false);
   });
 
-  it('builds the archive in memory and writes nothing when its complete bytes hold a piece of the key', async () => {
-    // `.csvPK`: an entry name followed by the next record's signature, in no single file and in no name.
-    const BOUNDARY = 'Zq7pX2-.csvPK-Wb4TnR';
+  it('builds the archive in memory and writes nothing when its complete bytes hold the key', async () => {
+    // An entry name followed by the start of its stored bytes (`1.png` then `ZZZ…`, the bytes of photo(90)): the key
+    // is in no single file and in no name, only in the finished archive.
+    const BOUNDARY = '1.pngZZZZZZZZZZZZ';
     const hook = vi.fn(async () => ({ delivery: 'host' as const, url: 'https://files.example.test/x' }));
     delete process.env.DALUX_EXPORT_DELIVERY;
     const { gw } = gatewayFor(fixture(), { apiKey: BOUNDARY, exportDelivery: hook });
@@ -1294,6 +1325,18 @@ describe('round 8 and 11: local paths and the finished archive', () => {
     expect(hook).not.toHaveBeenCalled();
     // No file was ever written: no archive, no partial file.
     expect(filesBelow(join(dir, 'exports'))).toEqual([]);
+  });
+
+  it('writes the archive when its complete bytes only share a piece with the key', async () => {
+    const hook = vi.fn(async (file: { path: string }) => {
+      rmSync(file.path);
+      return { delivery: 'host' as const, url: 'https://files.example.test/x' };
+    });
+    delete process.env.DALUX_EXPORT_DELIVERY;
+    const { gw } = gatewayFor(fixture(), { apiKey: 'Zq7pX2-.csvPK-Wb4TnR', exportDelivery: hook }); // gitleaks:allow
+    const result = await gw.callTool('export_quality_plans', { projectId: PROJECT });
+    expect(result.isError, texts(result)).toBeFalsy();
+    expect(hook).toHaveBeenCalledTimes(1);
   });
 });
 
