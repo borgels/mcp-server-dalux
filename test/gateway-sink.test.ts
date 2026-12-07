@@ -93,7 +93,11 @@ describe('the sink check', () => {
   it('holds for keys spliced from the outputs of a normal session', async () => {
     const base = await outputs('Zq7pX2vK9mWb4TnR8yLc3HdJ6fGs1QeU');
     expect(base.refused).toBeUndefined();
-    const texts = base.outputs.flatMap(output => visibleTexts(output)).filter(text => text.length >= 6);
+    // The caller's own text (an unknown tool name) comes back as it came (0.6.2): it is not ours, so it is not a
+    // source of keys for this check.
+    const texts = base.outputs
+      .flatMap(output => visibleTexts(output))
+      .filter(text => text.length >= 6 && !text.includes('no_such_tool'));
     let seed = 13;
     const random = (n: number) => {
       seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648;

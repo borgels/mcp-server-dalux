@@ -71,7 +71,7 @@ export interface GatewayToolDefinition {
 /**
  * Metadata about a failed call, on an error result whose cause is known: the HTTP status the upstream API answered
  * with, and the vendor's own request id when a response header gives one as a UUID or hex id. For a host that counts
- * failures without reading their text. Never the response body, the vendor's error code or message, or the input.
+ * failures without reading their text. Dalux's documented error code (a fixed vocabulary) when it gave one. Never the response body, the vendor's message, or the input.
  */
 export type GatewayFailure = FailureMetadata;
 

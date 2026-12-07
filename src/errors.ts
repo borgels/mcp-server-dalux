@@ -374,7 +374,7 @@ export function requestIdFrom(headers: Headers, names: readonly string[] = REQUE
 
 /**
  * Metadata about a failed call, for a host that counts failures: the HTTP status the upstream API answered with
- * and its request id. Never the response body, the vendor's error code or message, or the input.
+ * and its request id. Dalux's documented error code (a fixed vocabulary) when it gave one. Never the response body, the vendor's message, or the input.
  */
 export interface FailureMetadata {
   /** The HTTP status of the upstream API's answer (100-599). */
