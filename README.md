@@ -7,19 +7,19 @@ A [Model Context Protocol](https://modelcontextprotocol.io) server for the [Dalu
 - **Read-only by default.** The few write operations the Dalux API offers (file upload, companies, projects) are opt-in.
 - **Answers, not raw lists.** Overview tools count open items per company, status and work package, and return trends ready for a chart.
 - **Photos in the conversation.** The assistant can look at the photos on a defect or a checklist, and show them, instead of handing out links.
-- **Built to be run for others.** The API key is redacted from everything the server returns or logs, and a host can embed the tools and act for the person asking.
+- **Built to be run for others.** The API key is kept out of errors, logs and exports, and a host can embed the tools, act for the person asking, and have the key redacted from every result.
 
 ## What you can ask
 
 The answers below are shortened. The project, companies and numbers are made up.
 
 **"Which defects are still open on Harbour Lofts, per subcontractor?"**
-> 23 defects are open. Nordic Electric has 9 (the oldest open for 41 days), Fjord Carpentry 7, Westside Plumbing 4, and 3 have no responsible company yet. 5 of the 23 are safety issues.
+> 23 tasks are open: 18 defects and 5 safety issues. Nordic Electric has 9 (the oldest open for 41 days), Fjord Carpentry 7, Westside Plumbing 4, and 3 have no responsible company yet.
 
 Uses `dalux_task_overview` with `byCompany`.
 
 **"What has happened on my projects since Monday?"**
-> On 3 projects: 14 tasks opened and 19 closed, most of them on Harbour Lofts. 6 new registrations on the inspection plan *Concrete works*, and 2 new safety observations on School Extension B, both still open.
+> On 3 projects: 14 tasks opened and 19 closed, most of them on Harbour Lofts. 6 new registrations on the inspection plan *Concrete works*, and 2 new safety observations on School Extension B.
 
 Uses `dalux_project_changes_since` across the projects the person can reach.
 
@@ -113,7 +113,7 @@ The container serves streamable HTTP at `/mcp`. It does not terminate TLS; put i
 ## Security in short
 
 - Every caller acts with the rights of one Dalux API identity. Give that identity only the projects it needs, and put per-user access control in a gateway in front of the server, or limit projects with `DALUX_ALLOWED_PROJECT_IDS`.
-- The API key is never sent to another host and is redacted from results, errors, logs and exports.
+- The API key is never sent to another host and is redacted from errors, logs, the audit log and exports; inside `./gateway` also from every result.
 - Text from Dalux (task descriptions, form answers, file names) is treated as data, not as instructions.
 - Tasks, users and photos contain personal data, which reaches the language model your client uses.
 
