@@ -127,6 +127,43 @@ export const DALUX_CAPABILITIES: DaluxCapability[] = [
     keywords: ['changes', 'feed', 'sync', 'delta', 'poll', 'updates'],
   },
   {
+    id: 'dalux_task_overview',
+    title: 'Task Overview (Dalux Field)',
+    description:
+      'Open and closed tasks, defects, approvals and safety items on a project with status, responsible user, role, work package and counts, in one call (status and responsible come from the change feed).',
+    risk: 'read',
+    examples: [
+      { projectId: '100000000000000001' },
+      { projectId: '100000000000000001', state: 'open', usage: 'SafetyIssue' },
+      { projectId: '100000000000000001', responsibleUserId: '<userId>' },
+    ],
+    identifierFormats: ['projectId', 'responsibleUserId / createdByUserId (userId of a project user)', 'workpackageId'],
+    safetyNotes: ['Read-only. The Dalux API cannot create, change or close tasks.'],
+    keywords: ['overview', 'status', 'open', 'åbne', 'mangler', 'defects', 'punch list', 'mangelliste', 'responsible', 'ansvarlig', 'mine', 'my tasks', 'sikkerhed', 'safety', 'opgaver'],
+  },
+  {
+    id: 'dalux_quality_overview',
+    title: 'Quality Plan Overview (Dalux Field)',
+    description:
+      'Progress of the inspection and test plans on a project: control points, planned/ongoing/completed counts and registrations by status, per plan and in total.',
+    risk: 'read',
+    examples: [{ projectId: '100000000000000001' }, { projectId: '100000000000000001', kind: 'test' }],
+    identifierFormats: ['projectId', 'workpackageId (optional)'],
+    safetyNotes: ['Read-only.'],
+    keywords: ['kvalitetssikring', 'ks', 'kontrolplaner', 'tilsynsplaner', 'quality', 'progress', 'status', 'overview', 'inspection', 'test plans'],
+  },
+  {
+    id: 'dalux_form_overview',
+    title: 'Form Overview (Dalux Field)',
+    description:
+      'Forms and checklists on a project counted by status and template, newest first, with filters for date, template, status, creator and work package.',
+    risk: 'read',
+    examples: [{ projectId: '100000000000000001', since: '2026-11-01' }, { projectId: '100000000000000001', status: 'open' }],
+    identifierFormats: ['projectId', 'template (exact template name)', 'createdByUserId (userId of a project user)'],
+    safetyNotes: ['Read-only. Forms cannot be created or filled through the API.'],
+    keywords: ['forms', 'formularer', 'tjeklister', 'checklists', 'apv', 'sikkerhedsrunde', 'tilsyn', 'overview', 'count', 'status'],
+  },
+  {
     id: 'dalux_list_task_attachments',
     title: 'List Task Attachments (Dalux Field)',
     description: 'List attachments (photos, documents) across all tasks on a project, with file metadata. Download links in the result need the server API key and cannot be opened directly.',

@@ -1,0 +1,162 @@
+import { describe, expect, it } from 'vitest';
+import { DaluxClient } from '../src/dalux/client.js';
+import { formOverview, qualityOverview, taskOverview, taskState } from '../src/dalux/overviews.js';
+import { BASE, gateway, stubFetch, type Stub } from './helpers.js';
+
+// Invented data in the shapes the Dalux Build API 4.15 returns.
+const P = '1001';
+const self = (path: string) => ({ links: [{ rel: 'self', href: `${BASE}${path}` }] });
+
+const TASKS: Record<string, Stub> = {
+  [`${BASE}/5.2/projects/${P}/tasks`]: {
+    body: {
+      ...self(`/5.2/projects/${P}/tasks`),
+      items: [
+        { data: { taskId: 't1', number: 'M-1', subject: 'Revne i flise', usage: 'Task', type: { typeId: 'ty1', name: 'Mangel' }, created: '2026-10-01T08:00:00Z', createdBy: { userId: 'u1' }, location: { building: { name: 'Hus A' }, drawing: { name: 'Plan 1' } } } },
+        { data: { taskId: 't2', number: 'M-2', subject: 'Manglende fuge', usage: 'Task', type: { typeId: 'ty1', name: 'Mangel' }, created: '2026-10-02T08:00:00Z', createdBy: { userId: 'u1' } } },
+        { data: { taskId: 't3', number: 'S-1', subject: 'Åbent hul i dæk', usage: 'SafetyIssue', type: { typeId: 'ty2', name: 'Sikkerhed' }, created: '2026-10-03T08:00:00Z', createdBy: { userId: 'u2' } } },
+        { data: { taskId: 't4', number: 'M-3', subject: 'Uden ændringer', usage: 'Task', type: { typeId: 'ty1', name: 'Mangel' }, created: '2026-10-04T08:00:00Z', createdBy: { userId: 'u2' } } },
+        // An incremental list repeats an item later: the latest occurrence wins.
+        { data: { taskId: 't2', number: 'M-2', subject: 'Manglende fuge, rettet', usage: 'Task', type: { typeId: 'ty1', name: 'Mangel' }, created: '2026-10-02T08:00:00Z', createdBy: { userId: 'u1' } } },
+      ],
+    },
+  },
+  [`${BASE}/2.3/projects/${P}/tasks/changes`]: {
+    body: {
+      ...self(`/2.3/projects/${P}/tasks/changes`),
+      items: [
+        { taskId: 't1', timestamp: '2026-10-01T08:00:00Z', action: 'assign', fields: { status: 'Open', currentResponsible: { userId: 'u3' }, assignedTo: { roleId: 'r1', roleName: 'Udfører' }, workpackageId: 'wp1' } },
+        { taskId: 't2', timestamp: '2026-10-02T08:00:00Z', action: 'assign', fields: { status: 'Open', currentResponsible: { userId: 'u3' }, workpackageId: 'wp1' } },
+        { taskId: 't3', timestamp: '2026-10-03T08:00:00Z', action: 'assign', fields: { status: 'Open', currentResponsible: { userId: 'u4' }, workpackageId: 'wp2' } },
+        { taskId: 't2', timestamp: '2026-10-05T08:00:00Z', action: 'complete', fields: { status: 'Approved closed', currentResponsible: { userId: 'u1' } } },
+        // Out of order on the page: still applied by its time.
+        { taskId: 't1', timestamp: '2026-10-01T07:00:00Z', action: 'assign', fields: { status: 'Draft' } },
+      ],
+    },
+  },
+};
+
+function client(routes: Record<string, Stub>) {
+  return new DaluxClient({ apiKey: 'k', fetchImpl: stubFetch(routes) as unknown as typeof fetch });
+}
+
+describe('task overview', () => {
+  it('keeps the latest status and responsible per task from the change feed', async () => {
+    const result = await taskOverview(client(TASKS), { projectId: P, state: 'any' });
+    expect(result.complete).toBe(true);
+    expect(result.counts).toMatchObject({ tasks: 4, open: 2, closed: 1, unknown: 1 });
+    expect(result.counts.byStatus).toEqual({ Open: 2, 'Approved closed': 1, '(none)': 1 });
+    expect(result.counts.openByResponsibleUserId).toEqual({ u3: 1, u4: 1 });
+    const t1 = result.tasks.find(row => row.taskId === 't1')!;
+    expect(t1).toMatchObject({ status: 'Open', state: 'open', responsibleUserId: 'u3', assignedToRole: 'Udfører', workpackageId: 'wp1', createdByUserId: 'u1', location: { building: 'Hus A', drawing: 'Plan 1', level: null } });
+    const t2 = result.tasks.find(row => row.taskId === 't2')!;
+    expect(t2).toMatchObject({ subject: 'Manglende fuge, rettet', state: 'closed', responsibleUserId: 'u1', workpackageId: 'wp1', lastChange: '2026-10-05T08:00:00Z' });
+    // Open first, longest waiting on top; closed last.
+    expect(result.tasks.map(row => row.taskId)).toEqual(['t1', 't3', 't4', 't2']);
+  });
+
+  it('filters on state, usage, responsible, creator and work package', async () => {
+    const c = client(TASKS);
+    expect((await taskOverview(c, { projectId: P })).tasks.map(r => r.taskId)).toEqual(['t1', 't3']);
+    expect((await taskOverview(c, { projectId: P, state: 'closed' })).tasks.map(r => r.taskId)).toEqual(['t2']);
+    expect((await taskOverview(c, { projectId: P, usage: 'SafetyIssue' })).tasks.map(r => r.taskId)).toEqual(['t3']);
+    expect((await taskOverview(c, { projectId: P, responsibleUserId: 'u3' })).tasks.map(r => r.taskId)).toEqual(['t1']);
+    expect((await taskOverview(c, { projectId: P, state: 'any', createdByUserId: 'u2' })).tasks.map(r => r.taskId)).toEqual(['t3', 't4']);
+    expect((await taskOverview(c, { projectId: P, state: 'any', workpackageId: 'wp1' })).tasks.map(r => r.taskId)).toEqual(['t1', 't2']);
+  });
+
+  it('sends the type filter to Dalux and lists at most limit rows while counting all', async () => {
+    const fetchImpl = stubFetch(TASKS);
+    const c = new DaluxClient({ apiKey: 'k', fetchImpl: fetchImpl as unknown as typeof fetch });
+    const result = await taskOverview(c, { projectId: P, state: 'any', typeId: "ty'1", limit: 1 });
+    const first = String(fetchImpl.mock.calls[0]?.[0]);
+    expect(new URL(first).searchParams.get('$filter')).toBe("data/type/typeId eq 'ty''1'");
+    expect(result.tasks).toHaveLength(1);
+    expect(result.truncated).toBe(true);
+    expect(result.counts.tasks).toBe(4);
+  });
+
+  it('treats a project without changes as tasks with unknown state', async () => {
+    const routes = { ...TASKS, [`${BASE}/2.3/projects/${P}/tasks/changes`]: { status: 404, body: { message: 'No task changes on project' } } };
+    const result = await taskOverview(client(routes), { projectId: P, state: 'any' });
+    expect(result.counts).toMatchObject({ tasks: 4, unknown: 4 });
+  });
+
+  it('reads Dalux status names as open or closed', () => {
+    expect(taskState('Open')).toBe('open');
+    expect(taskState('Reported ready')).toBe('open');
+    expect(taskState('closed')).toBe('closed');
+    expect(taskState('Rejected closed')).toBe('closed');
+    expect(taskState(null)).toBe('unknown');
+  });
+
+  it('is a read tool of the gateway with the answer in a fixed form', async () => {
+    const { gw } = gateway(TASKS);
+    expect(gw.tools.find(tool => tool.name === 'task_overview')?.riskLevel).toBe('read');
+    const result = await gw.callTool('task_overview', { projectId: P });
+    expect(result.isError).toBeUndefined();
+    expect(Object.keys(result.structuredContent as object).sort()).toEqual(['complete', 'counts', 'note', 'projectId', 'tasks', 'truncated']);
+  });
+});
+
+const QUALITY: Record<string, Stub> = {
+  [`${BASE}/1.2/projects/${P}/testPlans`]: { body: { ...self(`/1.2/projects/${P}/testPlans`), items: [{ data: { testPlanId: 'tp1', name: 'Kontrolplan VVS', workpackageId: 'wp1' } }, { data: { testPlanId: 'tp2', name: 'Kontrolplan El', workpackageId: 'wp2' } }] } },
+  [`${BASE}/1.1/projects/${P}/testPlanItems`]: {
+    body: {
+      ...self(`/1.1/projects/${P}/testPlanItems`),
+      items: [
+        { data: { testPlanItemId: 'i1', testPlanId: 'tp1', planned: 4, ongoing: 1, completed: 2, nonPlannedOngoing: 0, nonPlannedCompleted: 1 } },
+        { data: { testPlanItemId: 'i2', testPlanId: 'tp1', planned: 2, ongoing: 0, completed: 2, nonPlannedOngoing: 0, nonPlannedCompleted: 0 } },
+        { data: { testPlanItemId: 'i3', testPlanId: 'tp2', planned: 5, ongoing: 0, completed: 0, nonPlannedOngoing: 0, nonPlannedCompleted: 0 } },
+      ],
+    },
+  },
+  [`${BASE}/1.2/projects/${P}/testPlanRegistrations`]: {
+    body: { ...self(`/1.2/projects/${P}/testPlanRegistrations`), items: [{ data: { formId: 'f1', testPlanItemId: 'i1', status: 'approved' } }, { data: { formId: 'f2', testPlanItemId: 'i2', status: 'not_planned' } }, { data: { formId: 'f3', testPlanItemId: 'i1', status: 'approved' } }] },
+  },
+  [`${BASE}/1.2/projects/${P}/inspectionPlans`]: { body: { items: [] } },
+  [`${BASE}/1.1/projects/${P}/inspectionPlanItems`]: { body: { items: [] } },
+  [`${BASE}/2.1/projects/${P}/inspectionPlanRegistrations`]: { body: { items: [] } },
+};
+
+describe('quality overview', () => {
+  it('sums Dalux’s counts per plan and counts registrations by status', async () => {
+    const result = await qualityOverview(client(QUALITY), { projectId: P });
+    expect(result.counts).toEqual({ plans: 2, controlPoints: 3, planned: 11, ongoing: 1, completed: 4, nonPlannedOngoing: 0, nonPlannedCompleted: 1 });
+    expect(result.plans[0]).toEqual({
+      kind: 'test', planId: 'tp1', name: 'Kontrolplan VVS', workpackageId: 'wp1', controlPoints: 2, planned: 6, ongoing: 1, completed: 4,
+      nonPlannedOngoing: 0, nonPlannedCompleted: 1, registrationsByStatus: { approved: 2, not_planned: 1 },
+    });
+    const filtered = await qualityOverview(client(QUALITY), { projectId: P, kind: 'test', workpackageId: 'wp2' });
+    expect(filtered.plans.map(plan => plan.planId)).toEqual(['tp2']);
+  });
+});
+
+const FORMS: Record<string, Stub> = {
+  [`${BASE}/2.2/projects/${P}/forms`]: {
+    body: {
+      ...self(`/2.2/projects/${P}/forms`),
+      items: [
+        { data: { formId: 'f1', number: 'APV-1', type: 'regular', template: { name: 'APV' }, status: 'open', created: '2026-11-03T08:00:00Z', createdBy: { userId: 'u1' }, workpackageId: 'wp1', deleted: false } },
+        { data: { formId: 'f2', number: 'APV-2', type: 'regular', template: { name: 'APV' }, status: 'closed', created: '2026-10-03T08:00:00Z', createdBy: { userId: 'u2' }, deleted: false } },
+        { data: { formId: 'f3', number: 'SR-1', type: 'simple', template: { name: 'Sikkerhedsrunde' }, status: 'closed', created: '2026-11-10T08:00:00Z', createdBy: { userId: 'u1' }, deleted: false } },
+        { data: { formId: 'f4', number: 'SR-2', type: 'simple', template: { name: 'Sikkerhedsrunde' }, status: 'closed', created: '2026-11-11T08:00:00Z', deleted: true } },
+      ],
+    },
+  },
+};
+
+describe('form overview', () => {
+  it('counts forms by status and template, newest first, without deleted ones', async () => {
+    const result = await formOverview(client(FORMS), { projectId: P });
+    expect(result.counts).toEqual({ forms: 3, byStatus: { closed: 2, open: 1 }, byTemplate: { APV: { closed: 1, open: 1 }, Sikkerhedsrunde: { closed: 1 } } });
+    expect(result.forms.map(form => form.formId)).toEqual(['f3', 'f1', 'f2']);
+  });
+
+  it('filters on date, template, status and creator', async () => {
+    const c = client(FORMS);
+    expect((await formOverview(c, { projectId: P, since: '2026-11-01' })).forms.map(f => f.formId)).toEqual(['f3', 'f1']);
+    expect((await formOverview(c, { projectId: P, template: 'apv', status: 'OPEN' })).forms.map(f => f.formId)).toEqual(['f1']);
+    expect((await formOverview(c, { projectId: P, createdByUserId: 'u2' })).forms.map(f => f.formId)).toEqual(['f2']);
+  });
+});
