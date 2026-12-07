@@ -598,7 +598,12 @@ export class DaluxClient {
       const abort = attemptOptions.abort;
       if (abort) {
         // The caller went away (a cancelled export stream): stop waiting at once, so its slot is freed now.
-        await Promise.race([this.sleep(wait, abort), abortedPromise(abort)]).catch(() => undefined);
+        const aborted = abortedPromise(abort);
+        try {
+          await Promise.race([this.sleep(wait, abort), aborted.promise]).catch(() => undefined);
+        } finally {
+          aborted.dispose();
+        }
         if (abort.aborted) throw this.transportError(method, url, abort.reason);
       } else {
         await this.sleep(wait);
@@ -648,12 +653,28 @@ function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
-/** A promise that rejects when `signal` is aborted (never settles otherwise). */
-function abortedPromise(signal: AbortSignal): Promise<never> {
-  return new Promise((_, reject) => {
-    if (signal.aborted) reject(signal.reason);
-    else signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+/**
+ * A promise that rejects when `signal` is aborted (never settles otherwise), and `dispose`, which removes its listener
+ * from the signal once the wait is over: the signal is shared by every download of one export.
+ */
+function abortedPromise(signal: AbortSignal): { promise: Promise<never>; dispose: () => void } {
+  let onAbort: (() => void) | undefined;
+  const promise = new Promise<never>((_, reject) => {
+    if (signal.aborted) {
+      reject(signal.reason);
+      return;
+    }
+    onAbort = () => reject(signal.reason);
+    signal.addEventListener('abort', onAbort, { once: true });
   });
+  // Handled here: the race above may already be settled when the signal fires.
+  promise.catch(() => undefined);
+  return {
+    promise,
+    dispose: () => {
+      if (onAbort) signal.removeEventListener('abort', onAbort);
+    },
+  };
 }
 
 /**
