@@ -1,5 +1,5 @@
-// The sink check (README, "Threat model"): nothing that leaves a gateway holds a piece of 6 characters of the key.
-// Every output is checked in its final form; the round-7 counterexamples and keys spliced from real outputs. The
+// The sink check (docs/security.md, "Threat model"): nothing that leaves a gateway holds a piece of 6 characters of the key.
+// Every output is checked in its final form; known counterexamples and keys spliced from real outputs. The
 // export archive is covered in export.test.ts.
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createDaluxGateway } from '../src/gateway.js';
@@ -68,7 +68,7 @@ async function outputs(apiKey: string): Promise<{ refused?: string; outputs: unk
 }
 
 describe('the sink check', () => {
-  it('holds for the round-7 counterexamples', async () => {
+  it('holds for known counterexamples', async () => {
     for (const apiKey of [
       'Zq7pX2-kind,p-Wb4TnR',
       'riskLevelQz7pX2vK9mWb',
@@ -145,7 +145,7 @@ describe('failure texts', () => {
   });
 });
 
-describe('round 8', () => {
+describe('construction errors and failure lists in final form', () => {
   it('throws construction errors in final form: no frames or paths in the stack, no cause', () => {
     for (const [apiKey, baseUrl] of [
       ['Zq7pX2-node:i-Wb4TnR', 'bad'],

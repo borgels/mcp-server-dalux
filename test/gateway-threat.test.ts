@@ -1,4 +1,4 @@
-// The rest of the threat model (README, "Threat model"), through callTool: a key that is a number and pieces of it in
+// The rest of the threat model (docs/security.md, "Threat model"), through callTool: a key that is a number and pieces of it in
 // numbers, an error while reading a successful body (also inside a combined read), a download whose bytes hold the
 // key, and a result too deep to serialise naively. Every result must still be valid JSON. The export archive and its
 // delivery hook are covered in export.test.ts.
@@ -141,7 +141,7 @@ describe('the threat model, through callTool', () => {
   });
 });
 
-describe('round 5 of the threat model, through callTool', () => {
+describe('the threat model through callTool: marker, unreadable bodies and the audit sink', () => {
   it('refuses a key that overlaps the redaction marker, and redacts one that looks like the old marker', async () => {
     for (const apiKey of ['‹redacted›-0123456789', 'my-redacted-value', 'xx-dacted›-yy']) {
       expect(() => createDaluxGateway({ apiKey, baseUrl: BASE }), apiKey).toThrow(/key was refused/);
@@ -212,7 +212,7 @@ describe('round 5 of the threat model, through callTool', () => {
   });
 });
 
-describe('round 6 of the threat model', () => {
+describe('the threat model: key admission, construction errors and failure lists', () => {
   it('refuses keys that collide with our own texts, without repeating them', () => {
     for (const apiKey of ['[nested too deep]-0123456789', 'dalux-mcp-0123456789', 'DALUX_BASE_URL-0123456789']) {
       let message = '';
