@@ -1,3 +1,3 @@
 /** Package version, sent in the User-Agent. Kept in sync with package.json (checked by a test). */
-export const PACKAGE_VERSION = '0.6.2';
+export const PACKAGE_VERSION = '0.6.3';
 export const USER_AGENT = `mcp-server-dalux/${PACKAGE_VERSION}`;

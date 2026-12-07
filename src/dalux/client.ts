@@ -1,3 +1,4 @@
+import { lookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
 import { DaluxHttpError, describeUrl, nestedFailuresAsStatus, parseRetryAfterMs, requestIdFrom, SecretRedactor, UpstreamRedirectError } from '../errors.js';
 import { USER_AGENT } from '../version.js';
@@ -33,6 +34,16 @@ export interface DaluxClientOptions {
   maxDownloadBytes?: number;
   /** Allow a base URL outside *.dalux.com (env DALUX_ALLOW_CUSTOM_BASE_URL=true). */
   allowCustomBaseUrl?: boolean;
+  /**
+   * Allow a loopback base URL (http or https on localhost, 127.0.0.1 or ::1), for a local mock. Default true for the
+   * standalone server; an embedded instance under a host's policy allows it only when the host says so.
+   */
+  allowLoopbackBaseUrl?: boolean;
+  /**
+   * Resolves a host name to its addresses before a download redirect off the API origin is followed. Default: the
+   * system resolver (node:dns lookup, every address). Injectable for tests.
+   */
+  resolveHost?: (hostname: string) => Promise<readonly string[]>;
   /** Injectable for tests. */
   sleep?: (ms: number) => Promise<void>;
 }
@@ -116,6 +127,7 @@ export class DaluxClient {
   private readonly retryBudgetMs: number;
   private readonly semaphore: Semaphore;
   private readonly sleep: (ms: number) => Promise<void>;
+  private readonly resolveHost: (hostname: string) => Promise<readonly string[]>;
 
   constructor(options: DaluxClientOptions = {}) {
     const credentialEnv = options.credentialEnv ?? process.env;
@@ -127,7 +139,9 @@ export class DaluxClient {
     assertSafeBaseUrl(
       this.baseUrl,
       options.allowCustomBaseUrl ?? process.env.DALUX_ALLOW_CUSTOM_BASE_URL === 'true',
+      options.allowLoopbackBaseUrl ?? true,
     );
+    this.resolveHost = options.resolveHost ?? systemResolveHost;
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.timeoutMs = intOption('timeoutMs', options.timeoutMs, 'DALUX_TIMEOUT_MS', 30_000, 1, MAX_TIMER_MS);
     this.maxDownloadBytes = intOption(
@@ -320,15 +334,29 @@ export class DaluxClient {
         if (target.protocol !== 'https:') {
           throw refusedRedirect('Refusing to follow a download redirect that is not https.', response);
         }
-        // A redirect off the API origin must not point into a local or private
-        // network (unless the API itself is a local mock).
-        if (!sameOrigin && isPrivateHost(target.hostname) && !isLocalHost(base.hostname)) {
-          throw refusedRedirect('Refusing to follow a download redirect to a local or private address.', response);
-        }
-        // The complete next URL, checked before any request: one that carries the whole key (in any form) is never
-        // fetched.
+        // The complete next URL, checked before any request or name lookup: one that carries the whole key (in any
+        // form) is never fetched or resolved.
         if (this.redactor.matches(target.toString()) || this.redactor.matches(decodeURIComponentSafe(target.toString()))) {
           throw refusedRedirect('Refusing to follow a download redirect that carries the API key.', response);
+        }
+        // A redirect off the API origin must not point into a local or private
+        // network (unless the API itself is a local mock).
+        if (!sameOrigin && !isLocalHost(base.hostname)) {
+          if (isPrivateHost(target.hostname)) {
+            throw refusedRedirect('Refusing to follow a download redirect to a local or private address.', response);
+          }
+          // A name is checked by the addresses it resolves to, not by how it reads: every one must be public.
+          if (isIP(bareHost(target.hostname)) === 0) {
+            let addresses: readonly string[];
+            try {
+              addresses = await this.resolveHost(bareHost(target.hostname));
+            } catch {
+              throw refusedRedirect('Refusing to follow a download redirect whose host name could not be resolved.', response);
+            }
+            if (addresses.length === 0 || addresses.some(address => isIP(address) === 0 || isPrivateHost(address))) {
+              throw refusedRedirect('Refusing to follow a download redirect to a local or private address.', response);
+            }
+          }
         }
         const hopHeaders: Record<string, string> = sameOrigin
           ? headers
@@ -999,7 +1027,7 @@ function trimTrailingSlash(value: string): string {
   return value.slice(0, end);
 }
 
-function assertSafeBaseUrl(baseUrl: string, allowCustomHost: boolean): void {
+function assertSafeBaseUrl(baseUrl: string, allowCustomHost: boolean, allowLoopback: boolean): void {
   let parsed: URL;
   try {
     parsed = new URL(baseUrl);
@@ -1012,7 +1040,10 @@ function assertSafeBaseUrl(baseUrl: string, allowCustomHost: boolean): void {
   }
 
   if (isLocalHost(parsed.hostname) && (parsed.protocol === 'http:' || parsed.protocol === 'https:')) {
-    return;
+    if (allowLoopback) {
+      return;
+    }
+    throw new Error('Refusing to send the Dalux API key to a loopback address on this instance.');
   }
 
   if (parsed.protocol !== 'https:') {
@@ -1043,9 +1074,20 @@ function isLocalHost(hostname: string): boolean {
   return hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1' || hostname === '[::1]';
 }
 
+/** A host name without IPv6 brackets or a trailing dot, lower-cased. */
+function bareHost(hostname: string): string {
+  return hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+}
+
+/** Every address of a host name, from the system resolver. */
+async function systemResolveHost(hostname: string): Promise<readonly string[]> {
+  const found = await lookup(hostname, { all: true, verbatim: true });
+  return found.map(entry => entry.address);
+}
+
 /** Loopback, private, link-local or otherwise non-public host literals. */
-function isPrivateHost(hostname: string): boolean {
-  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+export function isPrivateHost(hostname: string): boolean {
+  const host = bareHost(hostname);
   if (host === 'localhost' || host.endsWith('.localhost')) {
     return true;
   }
@@ -1063,14 +1105,21 @@ function isPrivateHost(hostname: string): boolean {
       host === '::1' ||
       /^f[cd][0-9a-f]{0,2}:/.test(host) ||
       /^fe[89ab][0-9a-f]?:/.test(host) ||
-      /^::ffff:/.test(host)
+      /^::ffff:/.test(host) ||
+      // IPv4-compatible (::a.b.c.d), NAT64 (64:ff9b::/96 and 64:ff9b:1::/48) and 6to4 (2002::/16) carry an IPv4
+      // address that may be private; documentation (2001:db8::/32) and discard (100::/64) are never a file host.
+      /^::[0-9a-f]/.test(host) ||
+      /^64:ff9b:/.test(host) ||
+      /^2002:/.test(host) ||
+      /^2001:0?db8:/.test(host) ||
+      /^100::/.test(host)
     );
   }
   return false;
 }
 
 function isPrivateIPv4(host: string): boolean {
-  const [a = 0, b = 0] = host.split('.').map(Number);
+  const [a = 0, b = 0, c = 0] = host.split('.').map(Number);
   return (
     a === 0 ||
     a === 10 ||
@@ -1078,7 +1127,11 @@ function isPrivateIPv4(host: string): boolean {
     (a === 100 && b >= 64 && b <= 127) ||
     (a === 169 && b === 254) ||
     (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 0 && (c === 0 || c === 2)) ||
     (a === 192 && b === 168) ||
+    (a === 198 && (b === 18 || b === 19)) ||
+    (a === 198 && b === 51 && c === 100) ||
+    (a === 203 && b === 0 && c === 113) ||
     a >= 224
   );
 }
