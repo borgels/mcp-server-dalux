@@ -8,7 +8,7 @@ import {
   searchCapabilities,
 } from '../dalux/capabilities.js';
 import type { DaluxClient } from '../dalux/client.js';
-import { formatUnknownError } from '../errors.js';
+import { formatUnknownError, redactDeep, redactSecrets, type SecretRedactor } from '../errors.js';
 import { leaksSecret } from '../key-admission.js';
 import {
   allowedProjectIds,
@@ -64,7 +64,7 @@ import {
 import { BOX_MAPPING_SCOPES, listPropertyMappings } from '../dalux/mappings.js';
 import { getExportLimits } from '../export/config.js';
 import { EXPORT_UNAVAILABLE_HOSTED_MESSAGE, EXPORT_UNAVAILABLE_MESSAGE, type ExportTarget } from '../export/delivery.js';
-import { EXPORT_PATH_REFUSED } from '../fallbacks.js';
+import { EXPORT_PATH_REFUSED, withheldResult } from '../fallbacks.js';
 import { exportWorkspace } from '../export/workspace.js';
 import { exportQualityPlans, parseSince } from '../export/quality-plans.js';
 import { formOverview, MAX_OVERVIEW_ROWS, qualityOverview, TASK_USAGES, taskOverview } from '../dalux/overviews.js';
@@ -83,6 +83,7 @@ import {
   MAX_IMAGES_LIMIT,
   showAttachments,
   showFile,
+  SHOWN_CONTENT,
   shownContentOf,
   type ShownBlock,
 } from '../dalux/show.js';
@@ -1245,9 +1246,10 @@ export function registerDaluxTools(
       async (input: Record<string, unknown>) => {
         try {
           // In a scope with this server's redactor, like a gateway call: audit records and context are redacted.
-          return mcpToolResult(
+          return redactedToolResult(
             tool,
             await runInCallScope({ redactor: client.redactor }, () => executeDaluxTool(tool, client, input, context, runtime)),
+            client.redactor,
           );
         } catch (error) {
           // Every failure reaches the MCP client redacted with this instance's
@@ -1470,6 +1472,31 @@ export function compactJson(data: unknown): string {
 /** In front of an answer that did not fit the tool's fixed form: the call went through, the data is below as text. */
 export const OUTPUT_NOT_IN_FORM_NOTE =
   "The call succeeded, but the answer did not match the tool's declared output form, so it is given as text only below. Do not repeat the call.";
+
+/**
+ * The MCP result of a successful call with this instance's key redacted, as the gateway does: Dalux's data can echo
+ * the key. Only the whole key (as it is, URL-encoded or JSON-escaped) is matched, never a piece of one. The data is
+ * redacted before it is checked against the tool's form and serialised; shown text is redacted too, while image data
+ * is passed on unchanged (its bytes were checked for the key before they were encoded). As the very last step, a
+ * result whose text still holds the whole key anywhere is withheld whole.
+ */
+export function redactedToolResult(tool: DaluxToolDefinition, data: unknown, redactor: SecretRedactor) {
+  try {
+    const shown = shownContentOf(data);
+    const clean = redactDeep(redactDeep(data, redactor), redactor);
+    if (shown && clean && typeof clean === 'object') {
+      const blocks: ShownBlock[] = shown.map(block =>
+        block.type === 'text' ? { type: 'text', text: redactSecrets(block.text, redactor) } : block,
+      );
+      Object.defineProperty(clean, SHOWN_CONTENT, { value: blocks, enumerable: true });
+    }
+    const result = mcpToolResult(tool, clean);
+    const textOnly = { ...result, content: result.content.filter(block => block.type !== 'image') };
+    return leaksSecret(textOnly, redactor) ? withheldResult() : result;
+  } catch {
+    return withheldResult();
+  }
+}
 
 /**
  * The MCP result of a successful call. A tool with a fixed form returns its data as structuredContent too, after

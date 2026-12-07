@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.10.1
+
+- The standalone MCP server (stdio and HTTP) now redacts its key from
+  successful results too, as `./gateway` already did: the whole key, as it
+  is, URL-encoded or JSON-escaped, in strings, object keys and the string
+  form of numbers, is replaced by `‹redacted›` before the result is checked
+  against the tool's output form and serialised. A piece of the key is
+  ordinary data and passed on as it came. Text shown next to the data is
+  redacted too; image data is not changed (its bytes are checked for the key
+  before they are encoded, as before). A result whose text still holds the
+  whole key is withheld whole.
+
 ## 0.10.0
 
 - **Photos in the conversation** (#95): `show_attachments` shows the photos
