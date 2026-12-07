@@ -102,6 +102,19 @@ describe('MCP tool surface', () => {
   });
 });
 
+describe('upload input', () => {
+  it('takes only base64, so no character is dropped silently from the file', async () => {
+    const { findDaluxTool } = await import('../src/tools/dalux.js');
+    const schema = findDaluxTool('dalux_upload_file')!.inputSchema;
+    const input = (contentBase64: string) => ({ projectId: '1', fileAreaId: '2', fileName: 'x.pdf', folderId: '3', contentBase64 });
+    expect(schema.safeParse(input(Buffer.from('hello, world').toString('base64'))).success).toBe(true);
+    expect(schema.safeParse(input(Buffer.from([0xfb, 0xff]).toString('base64url'))).success).toBe(true);
+    for (const bad of ['aGVsbG8 gd29ybGQ=', 'aGVs*bG8=', 'aGVsbG8=aGVs', 'data:application/pdf;base64,aGVsbG8=']) {
+      expect(schema.safeParse(input(bad)).success).toBe(false);
+    }
+  });
+});
+
 describe('default client', () => {
   it('is shared by servers created without a client, so its concurrency limit is process-wide', () => {
     const first = getDefaultClient();

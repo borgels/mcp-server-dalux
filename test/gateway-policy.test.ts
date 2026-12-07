@@ -32,6 +32,24 @@ afterEach(() => {
 
 const KEY = `tenant-${'x'.repeat(12)}`;
 
+describe('loopback base URL', () => {
+  const LOOPBACK = ['http://localhost:8080/api', 'https://127.0.0.1/api', 'http://[::1]:8080/api'];
+
+  it('is refused under a host policy unless the host allows it', () => {
+    for (const baseUrl of LOOPBACK) {
+      expect(() => createDaluxGateway({ apiKey: KEY, baseUrl, policy: {} })).toThrow('loopback');
+      expect(() => createDaluxGateway({ apiKey: KEY, baseUrl, policy: {}, allowLoopbackBaseUrl: true })).not.toThrow();
+      expect(() => createDaluxGateway({ apiKey: KEY, baseUrl, policy: {}, allowCustomBaseUrl: true })).not.toThrow();
+    }
+  });
+
+  it('stays allowed without a host policy (a local mock for the standalone server)', () => {
+    for (const baseUrl of LOOPBACK) {
+      expect(() => createDaluxGateway({ apiKey: KEY, baseUrl })).not.toThrow();
+    }
+  });
+});
+
 const POLICY_VARIABLES = [
   'DALUX_ENABLE_WRITES',
   'DALUX_DISABLED_TOOLS',
