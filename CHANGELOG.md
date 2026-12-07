@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.6.3
+
+- Download redirects: a redirect off the API origin is followed only when
+  every address its host name resolves to is public (new client option
+  `resolveHost`, default the system resolver). A name that cannot be resolved
+  is refused. A redirect that carries the API key is refused before its host
+  name is looked up. The connection of that hop is pinned: it goes through an
+  undici `Agent` whose connect-time lookup checks every address again and
+  connects only to the answer it checked, so a name that turns private
+  between the check and the connection is refused (new dependency `undici`).
+  More non-public ranges are refused (IPv4-compatible, NAT64, 6to4, Teredo and
+  site-local IPv6 addresses, 192.0.0.0/24, the documentation ranges and
+  198.18.0.0/15), and IPv6 addresses are compared in their short form.
+- Loopback base URL: an embedded instance under a host's policy refuses a
+  loopback `baseUrl` (a local mock) unless the host passes
+  `allowLoopbackBaseUrl: true` or `allowCustomBaseUrl: true`. The standalone
+  server and a gateway without a policy still allow it.
+- A refused API key (HTTP 401, with or without `E40101`) says that the key
+  may be wrong, removed, or past the validity period it was given in Dalux,
+  and where a new key is added. The Dalux Build API has no way to read when a
+  key ends.
+- `dalux_upload_file`: `contentBase64` must be base64 (standard or URL-safe)
+  and at most 100 MB decoded, so no character is dropped silently from the
+  file.
 ## 0.6.2
 
 - Redaction of answers: only whole secrets and their encoded forms (as they

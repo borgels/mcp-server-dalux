@@ -264,6 +264,13 @@ function applyPatterns(value: string, patterns: readonly RegExp[]): string {
   );
 }
 
+/**
+ * A refused key: Dalux keys are given a validity period when they are created (API identities), and the API has no
+ * way to read when a key ends, so an expired key shows up only as this refusal.
+ */
+const KEY_REJECTED_HINT =
+  'The API key was rejected: it is wrong, has been removed, or its validity period set in Dalux has ended. A new key must be added to the API identity in Dalux (company profile, settings, API identities) and given to this server.';
+
 /** Actionable guidance for the documented Dalux error codes. Only these codes are ever shown or logged. */
 const ERROR_CODE_HINTS: Record<string, string> = {
   E40001: 'The request body was rejected; check the values sent.',
@@ -272,7 +279,7 @@ const ERROR_CODE_HINTS: Record<string, string> = {
   E40004: 'A required request header was missing or invalid.',
   E40005:
     'The object is still being processed or uploaded by Dalux. Wait a little and retry the same call later. When finalizing an upload this means not all parts were received; retrying the finalize call will not help.',
-  E40101: 'The API key was rejected (invalid or expired). The server operator must renew DALUX_API_KEY.',
+  E40101: KEY_REJECTED_HINT,
   E40301:
     'The feature is not available for this project or API identity: the project license or module does not include it (the Box endpoints of the Dalux Build API require Box Pro). dalux_get_project shows the project modules. Retrying will not help.',
   E40401:
@@ -419,7 +426,7 @@ function httpErrorMessage(status: number, errorCode: string | undefined, retryAf
   const retryMs = parseRetryAfterMs(retryAfter);
   return [
     `Dalux API request failed with HTTP ${status}`,
-    errorCode ? `${errorCode}: ${ERROR_CODE_HINTS[errorCode]}` : undefined,
+    errorCode ? `${errorCode}: ${ERROR_CODE_HINTS[errorCode]}` : status === 401 ? KEY_REJECTED_HINT : undefined,
     retryMs === undefined ? undefined : `retry-after=${Math.ceil(retryMs / 1000)}s`,
   ]
     .filter(Boolean)

@@ -95,6 +95,15 @@ const maxPagesSchema = z
   .optional()
   .describe(`How many pages to fetch in one call (default 5, max ${MAX_PAGES_LIMIT}).`);
 
+/** Largest file upload_file takes: Dalux's own limit for one upload part. */
+const MAX_UPLOAD_BYTES = 100 * 1024 * 1024;
+const MAX_UPLOAD_BASE64_LENGTH = Math.ceil(MAX_UPLOAD_BYTES / 3) * 4;
+/**
+ * Base64 (standard or URL-safe alphabet), padding only at the end. Anything else would be dropped silently by the
+ * decoder, and a different file than the one meant would be uploaded.
+ */
+const BASE64_PATTERN = /^[A-Za-z0-9+/_-]+={0,2}$/;
+
 /** YYYY-MM-DD or an ISO date-time with zone. */
 const SINCE_PATTERN = /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2}))?$/;
 
@@ -770,7 +779,12 @@ export const DALUX_TOOLS: DaluxToolDefinition[] = [
       fileAreaId: idSchema,
       fileName: z.string().trim().min(1).max(255),
       fileType: z.enum(['document', 'drawing', 'model']).default('document'),
-      contentBase64: z.string().min(1).describe('File content, base64-encoded.'),
+      contentBase64: z
+        .string()
+        .min(1)
+        .max(MAX_UPLOAD_BASE64_LENGTH)
+        .regex(BASE64_PATTERN, 'contentBase64 must be base64 (A-Z, a-z, 0-9, + and /, or - and _, with = only at the end).')
+        .describe(`File content, base64-encoded (at most ${MAX_UPLOAD_BYTES / 1024 / 1024} MB).`),
       folderId: idSchema.optional().describe('Target folder for a NEW file.'),
       fileId: idSchema.optional().describe('Existing file id to upload a NEW REVISION of.'),
       properties: z.array(z.record(z.string(), z.unknown())).max(100).optional(),

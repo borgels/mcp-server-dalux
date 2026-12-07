@@ -38,8 +38,12 @@ function headersOf(init?: RequestInit): Record<string, string> {
 
 const noSleep = vi.fn(async (_ms: number) => undefined);
 
+/** A public address (example.com's) for every name, so no test depends on real DNS. */
+const PUBLIC_ADDRESS = ['93', '184', '215', '14'].join('.'); // hygiene:allow
+const publicResolver = vi.fn(async (_hostname: string) => [PUBLIC_ADDRESS]);
+
 function makeClient(fetchImpl: typeof fetch, extra: Partial<ConstructorParameters<typeof DaluxClient>[0]> = {}) {
-  return new DaluxClient({ apiKey: 'k', fetchImpl, sleep: noSleep, ...extra });
+  return new DaluxClient({ apiKey: 'k', fetchImpl, sleep: noSleep, resolveHost: publicResolver, ...extra });
 }
 
 describe('DaluxClient', () => {
@@ -180,10 +184,17 @@ describe('error handling', () => {
     const message = (error as Error).message;
     expect(message).toContain('HTTP 401');
     expect(message).toContain('E40101');
-    expect(message).toContain('DALUX_API_KEY');
+    expect(message).toContain('validity period');
+    expect(message).toContain('API identities');
     for (const vendor of ['ApiKeyValidationFailed', 'Unrecognized', 'See the key', 'bookmark']) {
       expect(message).not.toContain(vendor);
     }
+
+    // A 401 without a documented code is the same refusal: an expired key gives no code of its own.
+    const bare = makeFetch(() => new Response('expired', { status: 401, headers: { 'content-type': 'text/plain' } }));
+    const bareMessage = await makeClient(bare).get('/5.1/projects').catch((e: Error) => e.message);
+    expect(bareMessage).toContain('validity period');
+    expect(bareMessage).not.toContain('expired');
 
     const processing = makeFetch(() => jsonResponse({ errorCode: 'E40005', message: 'Not all parts uploaded' }, 400));
     await expect(makeClient(processing).get('/x')).rejects.toThrow(/retry the same call later/);
@@ -367,6 +378,92 @@ describe('redirects', () => {
       await expect(makeClient(fetchImpl).getBinary('/2.0/x/content', 100)).rejects.toThrow('local or private');
       expect(fetchImpl).toHaveBeenCalledTimes(1);
     }
+  });
+
+  it('refuses a cross-origin download redirect whose host name resolves to a local or private address', async () => {
+    for (const addresses of [
+      ['127.0.0.1'],
+      ['10.0.0.5'],
+      ['169.254.169.254'],
+      [PUBLIC_ADDRESS, '192.168.1.10'],
+      ['::1'],
+      ['fd12::1'],
+      ['::ffff:10.0.0.1'],
+      ['64:ff9b::a00:1'],
+      ['2002:a00:1::1'],
+      ['198.18.0.1'],
+      [],
+    ]) {
+      const resolveHost = vi.fn(async () => addresses);
+      const fetchImpl = makeFetch(() => new Response(null, { status: 302, headers: { location: 'https://files.dalux.com/blob/1' } }));
+      await expect(makeClient(fetchImpl, { resolveHost }).getBinary('/2.0/x/content', 100)).rejects.toThrow('local or private');
+      expect(resolveHost).toHaveBeenCalledWith('files.dalux.com');
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('pins the hop to the address checked at connect time (a second lookup that turns private is refused)', async () => {
+    const { fetch: undiciFetch } = await import('undici');
+    const answers = [[PUBLIC_ADDRESS], ['127.0.0.1']];
+    const resolveHost = vi.fn(async () => answers.shift() ?? ['127.0.0.1']);
+    let hopInit: RequestInit | undefined;
+    const fetchImpl = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      if (url.startsWith('https://field.dalux.com/')) {
+        return new Response(null, { status: 302, headers: { location: 'https://files.dalux.com/blob/1' } });
+      }
+      hopInit = init;
+      // The real fetch with the dispatcher the client gave: its connect-time lookup decides where it goes.
+      return (await undiciFetch(url, init as never)) as unknown as Response;
+    }) as unknown as typeof fetch;
+    const client = makeClient(fetchImpl, { resolveHost, maxAttempts: 1 });
+    await expect(client.getBinary('/2.0/x/content', 100)).rejects.toThrow('local or private');
+    expect(resolveHost).toHaveBeenCalledTimes(2);
+    expect((hopInit as { dispatcher?: unknown } | undefined)?.dispatcher).toBeDefined();
+  });
+
+  it('gives a pinned connection only public addresses, the answer it checked', async () => {
+    const { pinnedLookup } = await import('../src/dalux/client.js');
+    const lookup = (addresses: string[]) =>
+      new Promise<{ error: Error | null; value: unknown }>(resolve =>
+        pinnedLookup(async () => addresses)('files.dalux.com', { all: true }, (error, value) => resolve({ error, value })),
+      );
+    expect(await lookup([PUBLIC_ADDRESS, '2606:2800:21f:cb07::1'])).toEqual({
+      error: null,
+      value: [{ address: PUBLIC_ADDRESS, family: 4 }, { address: '2606:2800:21f:cb07::1', family: 6 }],
+    });
+    for (const addresses of [['10.0.0.1'], [PUBLIC_ADDRESS, '::1'], [], ['fec0::1'], ['2001:0:4136:e378::1'], ['0:0:0:0:0:ffff:a00:1']]) {
+      expect((await lookup(addresses)).error?.name, addresses.join(',')).toBe('PrivateAddressError');
+    }
+  });
+
+  it('refuses a cross-origin download redirect whose host name cannot be resolved', async () => {
+    const resolveHost = vi.fn(async () => {
+      throw Object.assign(new Error('getaddrinfo ENOTFOUND'), { code: 'ENOTFOUND' });
+    });
+    const fetchImpl = makeFetch(() => new Response(null, { status: 302, headers: { location: 'https://storage.example.net/x' } }));
+    await expect(makeClient(fetchImpl, { resolveHost }).getBinary('/2.0/x/content', 100)).rejects.toThrow('could not be resolved');
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it('never resolves a redirect host name that carries the API key', async () => {
+    const KEY = 'Zq7pX2vK9mWb4TnR8yLc3HdJ6fGs1QeU';
+    const resolveHost = vi.fn(async () => [PUBLIC_ADDRESS]);
+    const fetchImpl = makeFetch(() => new Response(null, { status: 302, headers: { location: `https://${KEY.toLowerCase()}.example.net/x` } }));
+    const client = makeClient(fetchImpl, { apiKey: KEY.toLowerCase(), resolveHost });
+    await expect(client.getBinary('/2.0/x/content', 100)).rejects.toThrow('carries the API key');
+    expect(resolveHost).not.toHaveBeenCalled();
+  });
+
+  it('does not resolve a same-origin download redirect', async () => {
+    const resolveHost = vi.fn(async () => ['10.0.0.1']);
+    const fetchImpl = makeFetch(url =>
+      url.endsWith('/content')
+        ? new Response(null, { status: 307, headers: { location: '/service/api/2.0/x/content-v2' } })
+        : new Response('ok', { status: 200, headers: { 'content-type': 'text/plain' } }),
+    );
+    await makeClient(fetchImpl, { resolveHost }).getBinary('/2.0/x/content', 100);
+    expect(resolveHost).not.toHaveBeenCalled();
   });
 
   it('cancels the body of a refused redirect', async () => {
