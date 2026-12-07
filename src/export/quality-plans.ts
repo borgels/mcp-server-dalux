@@ -501,7 +501,7 @@ export async function exportQualityPlans(
         continue;
       }
       if (client.redactor.matchesBytes(outcome.bytes)) {
-        // A photo whose bytes contain the key, or a piece of it, is left out of the archive.
+        // A photo whose bytes contain the whole key is left out of the archive.
         photosFailed += 1;
         entry.error = 'Left out: the file contains text that matches the API key.';
         failures.push({ scope: 'photo', target: `${job.stem}.*`, message: entry.error as string });
@@ -509,8 +509,8 @@ export async function exportQualityPlans(
       }
       const path = `${job.stem}.${extensionFor(job.originalName, outcome.contentType)}`;
       if (client.redactor.matches(path)) {
-        // The whole entry path, after concatenation, checked as the last step: one that holds the key, or a piece
-        // of it, is never written, and the failure names no path.
+        // The whole entry path, after concatenation, checked as the last step: one that holds the whole key is never
+        // written, and the failure names no path.
         photosFailed += 1;
         entry.error = 'Left out: the file name matches the API key.';
         failures.push({ scope: 'photo', target: 'photo', message: entry.error as string });
@@ -533,7 +533,7 @@ export async function exportQualityPlans(
     const summary = summaryNow();
     let withheld = false;
     for (const [name, data] of indexFiles()) {
-      // The sink check on each finished file, fixed headers included: one that holds a piece of the key is left out.
+      // The sink check on each finished file, fixed headers included: one that holds the whole key is left out.
       if (client.redactor.matchesBytes(data)) {
         withheld = true;
         continue;
@@ -957,7 +957,7 @@ function assignPlanCodes(plans: PlanRecord[], redactor: SecretRedactor): Map<str
   const used = new Set<string>();
   for (const [index, plan] of plans.entries()) {
     // From the plan's id, never its name: a name is Dalux's text and would have to be cut to fit. An id that is not
-    // plain, or holds a piece of the key, is replaced by a number of our own.
+    // plain, or holds the whole key, is replaced by a number of our own.
     const fromId = `${plan.kind}-${plan.planId}`;
     const base =
       /^[A-Za-z0-9_-]{1,80}$/.test(plan.planId) && !redactor.matches(fromId) ? fromId : `${plan.kind}-plan-${index + 1}`;
@@ -973,7 +973,7 @@ function assignPlanCodes(plans: PlanRecord[], redactor: SecretRedactor): Map<str
 
 /**
  * A Dalux id as a file name segment, unique within the export. An id that is not plain ([A-Za-z0-9_-], at most 80
- * characters) or holds a piece of the key is not cut or rewritten: the segment is then a number of our own.
+ * characters) or holds the whole key is not cut or rewritten: the segment is then a number of our own.
  */
 function safeSegment(value: string, seen: Set<string>, redactor: SecretRedactor): string {
   const base = /^[A-Za-z0-9_-]{1,80}$/.test(value) && !redactor.matches(value) ? value : `registration-${seen.size + 1}`;

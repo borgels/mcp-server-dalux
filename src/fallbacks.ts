@@ -1,14 +1,15 @@
 /**
  * The fixed outputs of the sink check (src/key-admission.ts): what leaves a
- * gateway instead of an output that holds a piece of the key. A small closed
- * set; a key that shares a piece with any of them is refused when the
- * gateway is created, so a fallback never holds a piece of the key.
+ * gateway instead of a result or file that holds the key, or a record that
+ * holds a piece of it. A small closed set; a key that shares a piece with any
+ * of them is refused when the gateway is created, so a fallback never holds a
+ * piece of the key.
  */
 
 /** The text of a result that was withheld. */
 export const RESULT_WITHHELD = 'Withheld: the answer held text that matches the key of this instance.';
 
-/** The result a host gets instead of one that held a piece of the key. */
+/** The result a host gets instead of one that held the key. */
 export function withheldResult(): { isError: true; content: Array<{ type: 'text'; text: string }> } {
   return { isError: true, content: [{ type: 'text', text: RESULT_WITHHELD }] };
 }
@@ -39,10 +40,10 @@ export function fixedOutputs(): unknown[] {
   ];
 }
 
-/** The file an export archive holds in place of index files that held a piece of the key. */
+/** The file an export archive holds in place of index files that held the key. */
 export const WITHHELD_FILE_NAME = 'withheld.txt';
-/** The error of an export whose local file path would hold a piece of the key. */
-/** The error of an export whose finished archive, as handed to the host, would hold a piece of the key. */
+/** The error of an export whose local file path would hold the key. */
+/** The error of an export whose finished archive, as handed to the host, would hold the key. */
 export const EXPORT_FILE_REFUSED = 'The export was refused: the finished archive matches the API key.';
 export const EXPORT_PATH_REFUSED = 'The export was refused: its local file path matches the API key. Choose another export directory.';
 export const WITHHELD_FILE_NOTE = 'Left out: one or more index files held text that matches the API key.\n';

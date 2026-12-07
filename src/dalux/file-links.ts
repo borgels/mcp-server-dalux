@@ -42,7 +42,7 @@ export const FILE_LINK_UNAVAILABLE_MESSAGE =
 
 export const FILE_DELETED_MESSAGE = 'The file is deleted in Dalux, so it cannot be opened.';
 export const FILE_LINK_REFUSED_MESSAGE = 'The embedding host did not give a usable link for the file.';
-/** The ids of the file match the API key (a piece of it, in any form), so the host is not asked for a link. */
+/** The ids of the file hold the whole API key (in any form), so the host is not asked for a link. */
 export const FILE_LINK_KEY_REFUSED_MESSAGE = 'The file cannot be linked: its ids match the API key.';
 /** The download name when Dalux's name cannot be used: fixed, never built from a value. */
 export const FALLBACK_FILE_NAME = 'dalux-file';
@@ -114,7 +114,7 @@ export async function getFileLink(client: DaluxClient, input: FileRef, links: Fi
     fileRevisionId,
   };
   // The sink check on every argument before the hook sees it: Dalux's revision id, and the ids as given, are Dalux's
-  // or the caller's text and could hold a piece of the key.
+  // or the caller's text and could hold the whole key.
   if (leaksSecret(request, client.redactor)) throw new Error(FILE_LINK_KEY_REFUSED_MESSAGE);
   const link = await links({ ...request });
   if (!link || typeof link.url !== 'string' || !/^https:\/\//.test(link.url) || typeof link.expiresAt !== 'string') {

@@ -262,9 +262,10 @@ export class DaluxClient {
    * client's timeout covers the headers; after that, each chunk must arrive
    * within the same time, or the stream fails. One attempt only, and the
    * concurrency slot is released once the headers are in. The stream fails
-   * with STREAM_KEY_REFUSED, before any of it is passed on, when a piece of
-   * the API key (FRAGMENT_LENGTH characters, any of its forms, as Latin-1 or
-   * UTF-8 bytes) appears in the bytes.
+   * with STREAM_KEY_REFUSED, before any of it is passed on, when the whole
+   * API key (any of its forms, as Latin-1 or UTF-8 bytes) appears in the
+   * bytes. A file that only shares some bytes with the key is passed on as it
+   * came.
    */
   async openStream(path: string): Promise<DaluxStream> {
     const url = this.buildUrl(path);
@@ -324,8 +325,8 @@ export class DaluxClient {
         if (!sameOrigin && isPrivateHost(target.hostname) && !isLocalHost(base.hostname)) {
           throw refusedRedirect('Refusing to follow a download redirect to a local or private address.', response);
         }
-        // The complete next URL, checked before any request: one that carries the key (in any form, or a piece of
-        // it) is never fetched.
+        // The complete next URL, checked before any request: one that carries the whole key (in any form) is never
+        // fetched.
         if (this.redactor.matches(target.toString()) || this.redactor.matches(decodeURIComponentSafe(target.toString()))) {
           throw refusedRedirect('Refusing to follow a download redirect that carries the API key.', response);
         }
@@ -378,7 +379,7 @@ export class DaluxClient {
   }
 
   assertFollowableLink(href: string, resourcePath?: string): void {
-    // A link is Dalux's text: one that carries the API key (in any form, or a piece of it) is never fetched.
+    // A link is Dalux's text: one that carries the whole API key (in any form) is never fetched.
     if (this.redactor.matches(href) || this.redactor.matches(decodeURIComponentSafe(href))) {
       throw new Error('Refusing to follow a link that carries the API key.');
     }
@@ -780,11 +781,12 @@ async function readUpTo(response: Response, limit: number): Promise<{ bytes: Uin
 /**
  * The body of a streamed download, passed on chunk by chunk (only a few
  * bytes are held back; the file is never buffered whole). Each chunk must
- * arrive within `idleMs`. The scanner's `keep` bytes (a piece of a secret,
- * less one) are held back until the next chunk, so a piece of the key split
- * across chunks is seen before any of it is passed on: as for every other
- * output, no piece of FRAGMENT_LENGTH characters of the key, in any of its
- * forms, goes on. When one appears, the stream fails with STREAM_KEY_REFUSED.
+ * arrive within `idleMs`. The scanner's `keep` bytes (the longest whole
+ * form of a secret, less one) are held back until the next chunk, so a key
+ * split across chunks is seen before any of it is passed on: as for every
+ * other result, the whole key, in any of its forms, never goes on. When it
+ * appears, the stream fails with STREAM_KEY_REFUSED. Bytes that only share
+ * some characters with the key are the file's data and go on as they came.
  * Any other failure ends it with STREAM_INTERRUPTED, never Dalux's text.
  */
 function guardedBody(
