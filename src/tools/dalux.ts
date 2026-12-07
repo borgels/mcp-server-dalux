@@ -65,6 +65,7 @@ import { EXPORT_UNAVAILABLE_HOSTED_MESSAGE, EXPORT_UNAVAILABLE_MESSAGE, type Exp
 import { EXPORT_PATH_REFUSED } from '../fallbacks.js';
 import { exportWorkspace } from '../export/workspace.js';
 import { exportQualityPlans, parseSince } from '../export/quality-plans.js';
+import { formOverview, MAX_OVERVIEW_ROWS, qualityOverview, TASK_USAGES, taskOverview } from '../dalux/overviews.js';
 
 const MAX_ID_LENGTH = 200;
 const MAX_PAGE_LINK_LENGTH = 2000;
@@ -106,6 +107,10 @@ const BASE64_PATTERN = /^[A-Za-z0-9+/_-]+={0,2}$/;
 
 /** YYYY-MM-DD or an ISO date-time with zone. */
 const SINCE_PATTERN = /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2}))?$/;
+
+/** An optional date bound: YYYY-MM-DD or an ISO date-time with zone. */
+const dateSchema = (description: string) =>
+  z.string().trim().regex(SINCE_PATTERN, 'Use YYYY-MM-DD or an ISO date-time with zone.').optional().describe(description);
 
 const listShape = {
   pageLink: pageLinkSchema,
@@ -526,6 +531,95 @@ export const DALUX_TOOLS: DaluxToolDefinition[] = [
         truncated: value.truncated === true,
       };
     },
+  }),
+  defineTool({
+    name: 'dalux_task_overview',
+    title: 'Task Overview (Dalux Field)',
+    description:
+      'The state of every task, defect (mangel), approval, safety issue, safety observation and good practice on a project in one answer: open or closed, Dalux status, responsible user, assigned role, work package, type, location and last change, with counts by status, type, usage and open per responsible user. Dalux gives status and responsible user only in its change feed, so this reads the task list and the change feed and keeps the latest value per task. Filters: state (open/closed/any), usage, typeId, responsibleUserId, createdByUserId, workpackageId, and a period (since/until on the last change or the creation date). Open tasks come first, longest waiting on top; closed tasks last, newest on top. Use it for "which defects are open", "what is waiting on the subcontractor" or "my open tasks" (responsibleUserId or createdByUserId from dalux_list_project_users).',
+    inputShape: {
+      projectId: projectIdSchema,
+      state: z.enum(['open', 'closed', 'any']).default('open').describe('open (default): not closed; closed; any.'),
+      usage: z.enum(TASK_USAGES).optional().describe('Task, Approval, SafetyIssue, SafetyObservation or GoodPractice.'),
+      typeId: idSchema.optional().describe('Task type id (a task’s type.typeId); filtered by Dalux.'),
+      responsibleUserId: idSchema.optional().describe('Only tasks whose current responsible is this project user.'),
+      createdByUserId: idSchema.optional().describe('Only tasks created by this project user.'),
+      workpackageId: idSchema.optional().describe('Only tasks in this work package (dalux_list_work_packages).'),
+      since: dateSchema('Only tasks whose periodOf date is at or after this date (YYYY-MM-DD, UTC) or ISO date-time with zone.'),
+      until: dateSchema('Only tasks whose periodOf date is before this date (YYYY-MM-DD: the start of that day, UTC) or ISO date-time with zone.'),
+      periodOf: z
+        .enum(['lastChange', 'created'])
+        .default('lastChange')
+        .describe('Which date since/until look at: the last change (default; for example closed this week) or when the task was created.'),
+      limit: z
+        .number()
+        .int()
+        .min(0)
+        .max(MAX_OVERVIEW_ROWS)
+        .optional()
+        .describe(`Rows to list (default 100, max ${MAX_OVERVIEW_ROWS}); the counts always cover every task.`),
+    },
+    annotations: READ_TOOL_ANNOTATIONS,
+    returnsDaluxContent: true,
+    summary: 'Made a task overview.',
+    upstream: [read('/5.2/projects/{projectId}/tasks'), read('/2.3/projects/{projectId}/tasks/changes')],
+    handler: async (client, input) => taskOverview(client, input),
+    auditDetails: result => {
+      const counts = (result as { counts?: { tasks?: number; open?: number } } | undefined)?.counts;
+      return { tasks: counts?.tasks ?? 0, open: counts?.open ?? 0 };
+    },
+  }),
+  defineTool({
+    name: 'dalux_quality_overview',
+    title: 'Quality Plan Overview (Dalux Field)',
+    description:
+      'The state of the inspection plans (tilsynsplaner) and test plans (kontrolplaner) on a project in one answer: per plan its work package, number of control points, Dalux’s planned, ongoing and completed counts summed over the control points, and its registrations by status, with totals. Filter by kind and workpackageId. Use it for "how far is the quality assurance" or "which plans are behind"; dalux_list_quality_plans gives the single control points and registrations.',
+    inputShape: {
+      projectId: projectIdSchema,
+      kind: z.enum(['inspection', 'test', 'all']).default('all').describe('Which plans (default all).'),
+      workpackageId: idSchema.optional().describe('Only plans in this work package.'),
+    },
+    annotations: READ_TOOL_ANNOTATIONS,
+    returnsDaluxContent: true,
+    summary: 'Made a quality plan overview.',
+    upstream: (['inspection', 'test'] as const).flatMap(kind =>
+      (['plans', 'items', 'registrations'] as const).map(part => read(PLAN_PATHS[kind][part])),
+    ),
+    handler: async (client, input) => qualityOverview(client, input),
+    auditDetails: result => ({ plans: (result as { counts?: { plans?: number } } | undefined)?.counts?.plans ?? 0 }),
+  }),
+  defineTool({
+    name: 'dalux_form_overview',
+    title: 'Form Overview (Dalux Field)',
+    description:
+      'The forms and checklists on a project in one answer (for example APV, safety rounds, KS checklists and site supervision): counts by status and by template, and the forms newest first with template, status, work package, creator and dates. Filters: since and until (created in that period), template (exact name, case-insensitive), status, createdByUserId, workpackageId. Use it for "how many safety rounds this month" or "which checklists are still open"; dalux_get_form gives the answered fields of one form.',
+    inputShape: {
+      projectId: projectIdSchema,
+      since: z
+        .string()
+        .trim()
+        .regex(SINCE_PATTERN, 'Use YYYY-MM-DD or an ISO date-time with zone.')
+        .optional()
+        .describe('Only forms created at or after this date (YYYY-MM-DD, UTC) or ISO date-time with zone.'),
+      until: dateSchema('Only forms created before this date (YYYY-MM-DD: the start of that day, UTC) or ISO date-time with zone.'),
+      template: z.string().trim().min(1).max(200).optional().describe('Only forms of this template (exact name).'),
+      status: z.string().trim().min(1).max(100).optional().describe('Only forms with this status (as Dalux gives it).'),
+      createdByUserId: idSchema.optional(),
+      workpackageId: idSchema.optional(),
+      limit: z
+        .number()
+        .int()
+        .min(0)
+        .max(MAX_OVERVIEW_ROWS)
+        .optional()
+        .describe(`Rows to list (default 100, max ${MAX_OVERVIEW_ROWS}); the counts always cover every form.`),
+    },
+    annotations: READ_TOOL_ANNOTATIONS,
+    returnsDaluxContent: true,
+    summary: 'Made a form overview.',
+    upstream: [read('/2.2/projects/{projectId}/forms')],
+    handler: async (client, input) => formOverview(client, input),
+    auditDetails: result => ({ forms: (result as { counts?: { forms?: number } } | undefined)?.counts?.forms ?? 0 }),
   }),
   defineTool({
     name: 'dalux_list_work_packages',
