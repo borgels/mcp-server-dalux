@@ -66,8 +66,8 @@
   people. Read only; nothing kept between calls; `complete: false` with
   `incomplete` (`list_too_long`, `unreadable`, `too_many_projects`,
   `membership_unreadable`) when something could not be read.
-- A separate status tool for the site meeting (#91) was not built after an
-  independent value review; its two gaps went into the existing overviews:
+- A separate status tool for the site meeting (#91) was not added, as the
+  existing overviews already cover it; its two gaps went into them instead:
   - `task_overview`: `daysOpen` on open rows, and `orderBy: 'created'` (the
     oldest task first, as opposed to the longest since its last change).
   - `form_overview`: `counts.openNow`, the forms not closed now whatever the

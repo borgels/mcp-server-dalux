@@ -1,4 +1,4 @@
-// What goes back to the caller is matched against whole secrets only (README, "Threat model"). Dalux's data is passed
+// What goes back to the caller is matched against whole secrets only (docs/security.md, "Threat model"). Dalux's data is passed
 // on as it came: a text that only shares some characters with the key is ordinary data, so nothing in it is replaced
 // and nothing is withheld, and the answer is the same whatever the key of the instance. That holds for a result, an
 // error text, a downloaded file, a streamed file (also over a chunk boundary), its name, type and size, and the ids a

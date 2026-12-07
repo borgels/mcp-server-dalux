@@ -60,12 +60,15 @@ DALUX_ENABLE_WRITES=false                  # default
 The examples are prompts a user might give the assistant, with the tools it would use.
 
 **Site status.** "Which safety issues on project X are still open, grouped by responsible company?"
-`dalux_list_projects` → `dalux_list_tasks` (optionally with the task type id) → `dalux_list_companies`.
+`dalux_task_overview` with `state: open`, the usage `SafetyIssue` and `byCompany: true`.
 
 Project tools take Dalux's internal `projectId`, which is not the project number shown in Dalux. When the user names a project by its number or exact name, read tools resolve it and show the matched project in `resolvedProject`; an ambiguous or unknown reference returns the candidate projects, and the assistant retries with the right `projectId`. Write tools take only the exact `projectId`; given a number or name they answer with the id to retry with, so the assistant confirms the project before writing.
 
-**What changed since yesterday.** "Summarise task changes on project X since my last check."
-`dalux_get_task_changes`. Dalux does not document this feed as incremental; when it returns a `nextPage`, pass it as `pageLink` to continue, otherwise compare with the previous result.
+**What changed since yesterday.** "What has happened on project X since yesterday?"
+`dalux_project_changes_since` (one project, or every project the call may reach). For the individual changes to tasks, `dalux_get_task_changes`.
+
+**Ready for handover.** "Is project X ready for handover?"
+`dalux_handover_readiness` gives a status and what blocks it: control points without a registration, open forms and open defects by company.
 
 **Quality assurance.** "Which inspection plan items on project X have no registrations yet?"
 `dalux_list_quality_plans` with `kind: inspection` and `part: items`, then `part: registrations`.
@@ -76,9 +79,10 @@ Project tools take Dalux's internal `projectId`, which is not the project number
 **Forms.** "Show the answers in the latest workplace assessment form on project X."
 `dalux_list_forms` → `dalux_get_form`.
 
-**Documents** (Box endpoints; observed to require Box Pro on the project). "Find the newest revision of the ground floor plan in the drawings area and summarise the revision history."
-To look at the photos on a defect or a checklist, use `dalux_show_attachments` with the `taskId` or `formId`; to look at an image in Box, `dalux_show_file`. A PDF is opened in Dalux or through `dalux_get_file_link`.
+**Photos.** "Show me the photos on defect M-112."
+`dalux_show_attachments` with the `taskId` or `formId`; for an image in Box, `dalux_show_file`. A PDF is opened in Dalux or through `dalux_get_file_link`.
 
+**Documents** (Box endpoints; observed to require Box Pro on the project). "Find the newest revision of the ground floor plan in the drawings area and summarise the revision history."
 `dalux_list_file_areas` → `dalux_list_folders` → `dalux_list_files` → `dalux_download_file` for text-based files. Large binaries such as drawings and models are better opened in Dalux, or through `dalux_get_file_link` where an embedding host hands out file links; the download tool is capped at 10 MB per call by default.
 
 **Keeping a copy in sync.** For files, forms, form attachments and version-set files, Dalux returns incremental lists. Read to the end (`endOfIncrementalStream: true`), store `nextPage`, and call it later to receive only changes.

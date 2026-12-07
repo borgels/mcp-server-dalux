@@ -1219,7 +1219,7 @@ describe('export names and CSV cells and the API key', () => {
   });
 });
 
-describe('round 6: entry paths and the archive name after concatenation', () => {
+describe('entry paths and the archive name after concatenation', () => {
   async function exportNames(apiKey: string) {
     const seen: { fileName: string; entries: ZipEntry[] }[] = [];
     const hook = vi.fn(async (file: { path: string; fileName: string }) => {
@@ -1255,7 +1255,7 @@ describe('round 6: entry paths and the archive name after concatenation', () => 
   });
 });
 
-describe('round 7: the finished files of the archive', () => {
+describe('the finished files of the archive', () => {
   it('keeps the index files when their fixed CSV header only shares a piece with the key', async () => {
     // `kind,p` is in both CSV headers, not in any data: a text that only shares some characters with the key is
     // ordinary text, and the files go into the archive as they are.
@@ -1282,7 +1282,7 @@ describe('round 7: the finished files of the archive', () => {
   });
 });
 
-describe('round 8 and 11: local paths and the finished archive', () => {
+describe('local paths and the finished archive', () => {
   /** Every file (not directory) below a path. */
   function filesBelow(path: string): string[] {
     if (!existsSync(path)) return [];
@@ -1340,7 +1340,7 @@ describe('round 8 and 11: local paths and the finished archive', () => {
   });
 });
 
-describe('round 12: finalisation inside the error boundary', () => {
+describe('finalisation inside the error boundary', () => {
   it('ends in the fixed withheld result when finalising the result throws', async () => {
     const hook = vi.fn(async () => ({
       delivery: 'host' as const,
