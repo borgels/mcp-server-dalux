@@ -37,6 +37,8 @@ export function fixedOutputs(): unknown[] {
     WITHHELD_FILE_NOTE,
     EXPORT_PATH_REFUSED,
     EXPORT_FILE_REFUSED,
+    EXPORT_STREAM_INTERRUPTED,
+    ARCHIVE_TOO_LARGE,
   ];
 }
 
@@ -47,3 +49,7 @@ export const WITHHELD_FILE_NAME = 'withheld.txt';
 export const EXPORT_FILE_REFUSED = 'The export was refused: the finished archive matches the API key.';
 export const EXPORT_PATH_REFUSED = 'The export was refused: its local file path matches the API key. Choose another export directory.';
 export const WITHHELD_FILE_NOTE = 'Left out: one or more index files held text that matches the API key.\n';
+/** The error that ends a streamed export after its first byte, for any failure but the key (the person sees a failed download). */
+export const EXPORT_STREAM_INTERRUPTED = 'The export was interrupted, so the archive is incomplete. Open the link again to retry.';
+/** The error of an export whose archive would exceed DALUX_EXPORT_MAX_TOTAL_BYTES. */
+export const ARCHIVE_TOO_LARGE = 'The export archive would exceed the archive size limit (DALUX_EXPORT_MAX_TOTAL_BYTES).';

@@ -55,7 +55,7 @@ export interface ExportTarget {
 
 /** The refusal under a host's policy: the host gives delivery, not the environment. */
 export const EXPORT_UNAVAILABLE_HOSTED_MESSAGE =
-  'dalux_export_quality_plans is not available on this instance: the embedding host has not given a way to deliver the archive (exportDelivery).';
+  'dalux_export_quality_plans is not available on this instance: the embedding host has not given a way to deliver the archive (exportLinks or exportDelivery).';
 
 export const EXPORT_UNAVAILABLE_MESSAGE =
   'dalux_export_quality_plans is not available on this server: no way to deliver the archive is configured. ' +

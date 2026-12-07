@@ -50,8 +50,8 @@ export interface DaluxClientOptions {
    * system resolver (node:dns lookup, every address). Injectable for tests.
    */
   resolveHost?: (hostname: string) => Promise<readonly string[]>;
-  /** Injectable for tests. */
-  sleep?: (ms: number) => Promise<void>;
+  /** Injectable for tests. Ends early, rejecting, when `signal` is aborted. */
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
 }
 
 export type QueryValue = string | number | boolean | null | undefined;
@@ -65,6 +65,8 @@ interface AttemptOptions {
   timeoutMs?: number;
   /** A signal of the caller's own instead of the per-attempt timeout (a stream that outlives the call). */
   signal?: AbortSignal;
+  /** A signal of the caller's own on top of the per-attempt timeout (the reader of a streamed export went away). */
+  abort?: AbortSignal;
 }
 
 /** A file streamed from Dalux: the body is read by the caller, never buffered here. */
@@ -132,7 +134,7 @@ export class DaluxClient {
   private readonly retryBaseDelayMs: number;
   private readonly retryBudgetMs: number;
   private readonly semaphore: Semaphore;
-  private readonly sleep: (ms: number) => Promise<void>;
+  private readonly sleep: (ms: number, signal?: AbortSignal) => Promise<void>;
   private readonly resolveHost: (hostname: string) => Promise<readonly string[]>;
   private readonly hopFetch: typeof fetch;
   /** The dispatcher for download redirects off the API origin, made on first use. */
@@ -170,7 +172,7 @@ export class DaluxClient {
     this.maxAttempts = intOption('maxAttempts', options.maxAttempts, undefined, 3, 1, 10);
     this.retryBaseDelayMs = intOption('retryBaseDelayMs', options.retryBaseDelayMs, undefined, 500, 0, 60_000);
     this.retryBudgetMs = intOption('retryBudgetMs', options.retryBudgetMs, undefined, 10_000, 0, 600_000);
-    this.sleep = options.sleep ?? (ms => new Promise(resolve => setTimeout(resolve, ms)));
+    this.sleep = options.sleep ?? abortableSleep;
   }
 
   async get<T>(path: string, query?: Record<string, QueryValue>): Promise<T> {
@@ -227,10 +229,10 @@ export class DaluxClient {
    * access token, so the link must stay on the API origin and errors never
    * repeat it: they name only the HTTP status or the kind of failure.
    */
-  async getBinaryLink(href: string, maxBytes: number): Promise<{ bytes: Uint8Array; contentType: string }> {
+  async getBinaryLink(href: string, maxBytes: number, abort?: AbortSignal): Promise<{ bytes: Uint8Array; contentType: string }> {
     const url = this.assertDownloadLink(href);
     try {
-      return await this.download(url, maxBytes);
+      return await this.download(url, maxBytes, abort);
     } catch (error) {
       throw downloadLinkError(error);
     }
@@ -259,7 +261,7 @@ export class DaluxClient {
     return target.toString();
   }
 
-  private async download(url: string, maxBytes: number): Promise<{ bytes: Uint8Array; contentType: string }> {
+  private async download(url: string, maxBytes: number, abort?: AbortSignal): Promise<{ bytes: Uint8Array; contentType: string }> {
     const headers = this.headers();
 
     return this.execute('GET', url, { method: 'GET', headers }, async (first, signal) => {
@@ -279,7 +281,7 @@ export class DaluxClient {
         bytes,
         contentType: response.headers.get('content-type') ?? 'application/octet-stream',
       };
-    });
+    }, abort ? { abort } : {});
   }
 
   /**
@@ -551,7 +553,9 @@ export class DaluxClient {
       let delayMs: number | undefined;
       const release = await this.semaphore.acquire();
       try {
-        const signal = attemptOptions.signal ?? AbortSignal.timeout(timeoutMs);
+        if (attemptOptions.abort?.aborted) throw this.transportError(method, url, attemptOptions.abort.reason);
+        const timeout = attemptOptions.signal ?? AbortSignal.timeout(timeoutMs);
+        const signal = attemptOptions.abort ? AbortSignal.any([attemptOptions.abort, timeout]) : timeout;
         let response: Response | undefined;
         try {
           response = await this.fetchImpl(url, { ...init, redirect: 'manual', signal });
@@ -591,7 +595,19 @@ export class DaluxClient {
       // Wait outside the concurrency slot.
       const wait = delayMs ?? 0;
       slept += wait;
-      await this.sleep(wait);
+      const abort = attemptOptions.abort;
+      if (abort) {
+        // The caller went away (a cancelled export stream): stop waiting at once, so its slot is freed now.
+        const aborted = abortedPromise(abort);
+        try {
+          await Promise.race([this.sleep(wait, abort), aborted.promise]).catch(() => undefined);
+        } finally {
+          aborted.dispose();
+        }
+        if (abort.aborted) throw this.transportError(method, url, abort.reason);
+      } else {
+        await this.sleep(wait);
+      }
     }
   }
 
@@ -616,6 +632,49 @@ export class DaluxClient {
     const shown = typeof code === 'string' && SHOWN_NETWORK_CODES.has(code) ? ` (${code})` : '';
     return new Error(this.redactor.redact(`Network error calling Dalux (${method})${shown}.`), { cause: error });
   }
+}
+
+/** setTimeout as a promise that rejects early, clearing its timer, when `signal` is aborted. */
+function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason);
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+/**
+ * A promise that rejects when `signal` is aborted (never settles otherwise), and `dispose`, which removes its listener
+ * from the signal once the wait is over: the signal is shared by every download of one export.
+ */
+function abortedPromise(signal: AbortSignal): { promise: Promise<never>; dispose: () => void } {
+  let onAbort: (() => void) | undefined;
+  const promise = new Promise<never>((_, reject) => {
+    if (signal.aborted) {
+      reject(signal.reason);
+      return;
+    }
+    onAbort = () => reject(signal.reason);
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+  // Handled here: the race above may already be settled when the signal fires.
+  promise.catch(() => undefined);
+  return {
+    promise,
+    dispose: () => {
+      if (onAbort) signal.removeEventListener('abort', onAbort);
+    },
+  };
 }
 
 /**
