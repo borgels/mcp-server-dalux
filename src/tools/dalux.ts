@@ -130,6 +130,17 @@ function onlyCreatedBy(result: PageResult, userId: string | undefined): PageResu
   return { ...rest, items, filteredByCreatedBy: true } as PageResult;
 }
 
+/** The time zone a date in a period is counted in. */
+const timeZoneSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(64)
+  .optional()
+  .describe(
+    'IANA time zone a date (YYYY-MM-DD) in since/until is counted in, for example Europe/Copenhagen. Default UTC. A date-time with its own zone is taken as it is.',
+  );
+
 /** An optional date bound: YYYY-MM-DD or an ISO date-time with zone. */
 const dateSchema = (description: string) =>
   z.string().trim().regex(SINCE_PATTERN, 'Use YYYY-MM-DD or an ISO date-time with zone.').optional().describe(description);
@@ -569,12 +580,13 @@ export const DALUX_TOOLS: DaluxToolDefinition[] = [
       responsibleUserId: idSchema.optional().describe(ME_DESCRIPTION('Only tasks whose current responsible is this project user')),
       createdByUserId: idSchema.optional().describe(ME_DESCRIPTION('Only tasks created by this project user')),
       workpackageId: idSchema.optional().describe('Only tasks in this work package (dalux_list_work_packages).'),
-      since: dateSchema('Only tasks whose periodOf date is at or after this date (YYYY-MM-DD, UTC) or ISO date-time with zone.'),
-      until: dateSchema('Only tasks whose periodOf date is before this date (YYYY-MM-DD: the start of that day, UTC) or ISO date-time with zone.'),
+      since: dateSchema('Only tasks whose periodOf date is at or after this date (YYYY-MM-DD: the start of that day in timeZone) or ISO date-time with zone.'),
+      until: dateSchema('Only tasks whose periodOf date is before this date (YYYY-MM-DD: the start of that day in timeZone) or ISO date-time with zone.'),
       periodOf: z
         .enum(['lastChange', 'created'])
         .default('lastChange')
         .describe('Which date since/until look at: the last change (default; for example closed this week) or when the task was created.'),
+      timeZone: timeZoneSchema,
       limit: z
         .number()
         .int()
@@ -624,8 +636,9 @@ export const DALUX_TOOLS: DaluxToolDefinition[] = [
         .trim()
         .regex(SINCE_PATTERN, 'Use YYYY-MM-DD or an ISO date-time with zone.')
         .optional()
-        .describe('Only forms created at or after this date (YYYY-MM-DD, UTC) or ISO date-time with zone.'),
-      until: dateSchema('Only forms created before this date (YYYY-MM-DD: the start of that day, UTC) or ISO date-time with zone.'),
+        .describe('Only forms created at or after this date (YYYY-MM-DD: the start of that day in timeZone) or ISO date-time with zone.'),
+      until: dateSchema('Only forms created before this date (YYYY-MM-DD: the start of that day in timeZone) or ISO date-time with zone.'),
+      timeZone: timeZoneSchema,
       template: z.string().trim().min(1).max(200).optional().describe('Only forms of this template (exact name).'),
       status: z.string().trim().min(1).max(100).optional().describe('Only forms with this status (as Dalux gives it).'),
       createdByUserId: idSchema.optional().describe(ME_DESCRIPTION('Only forms created by this project user')),

@@ -13,7 +13,9 @@
     email (trimmed, case-insensitive, no aliases; an `api_identity` with the
     same email does not count). `list_projects` lists only those projects
     (`filteredByActAs`, `unreadableProjects`, no totals). A number or name is
-    resolved among them only. `allowedProjectIds` applies on top.
+    resolved among them only, also when a project they are not on has the
+    same name or number. A `pageLink` into another project than the one named
+    is refused. `allowedProjectIds` applies on top.
     `actAsProjects: 'all'` reaches every project the key sees.
   - "Me": `responsibleUserId` and `createdByUserId` take `me` in
     `task_overview`, `form_overview` and the new `createdByUserId` filter of
@@ -34,6 +36,13 @@
 - **Dalux's error code on `failure`**: `failure.errorCode` is one of the
   documented codes (E40001-E40005, E40101, E40301, E40401, E40402, E50001)
   when Dalux gave one; never any other text from the answer.
+- Period filters of the overviews (`task_overview`, `form_overview`): a
+  date that does not exist (2026-02-30) is refused instead of moved, and a
+  date (YYYY-MM-DD) is counted in `timeZone` (IANA, default UTC), so
+  "November" can be a Danish November (`Europe/Copenhagen`).
+- Download redirects: one pinned dispatcher per client, reused, instead of a
+  new one per hop. `fetchImpl` is documented: it must honour `dispatcher`,
+  or the redirect hop off the API origin is not pinned.
 - New dependency-free modules `src/act-as.ts`, `src/dalux/act-for.ts`,
   `src/dalux/membership.ts`, `src/dalux/refusal.ts`.
 ## 0.7.0

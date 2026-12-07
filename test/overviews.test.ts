@@ -83,6 +83,29 @@ describe('task overview', () => {
     await expect(taskOverview(c, { projectId: P, since: '2026-10-09', until: '2026-10-01' })).rejects.toThrow('until must be after since');
   });
 
+  it('refuses a date that does not exist and counts dates in the time zone asked for', async () => {
+    const c = client(TASKS);
+    await expect(taskOverview(c, { projectId: P, since: '2026-02-30' })).rejects.toThrow('not a real date');
+    await expect(formOverview(client(FORMS), { projectId: P, until: '2026-02-30T10:00:00Z' })).rejects.toThrow('not a real date');
+    await expect(taskOverview(c, { projectId: P, since: '2026-10-01', timeZone: 'Mars/Olympus' })).rejects.toThrow('IANA time zone');
+    const day = { projectId: P, state: 'any' as const, periodOf: 'created' as const };
+    // Created: t1 2026-10-01T08:00Z, t2 10-02T08:00Z, t3 10-03T08:00Z, t4 10-04T08:00Z.
+    const createdOn = async (since: string, until: string, timeZone?: string) =>
+      (await taskOverview(c, { ...day, since, until, ...(timeZone ? { timeZone } : {}) })).tasks.map(r => r.taskId);
+    expect(await createdOn('2026-10-03', '2026-10-04')).toEqual(['t3']);
+    // Europe/Copenhagen (UTC+2): 1 October is 09-30T22:00Z to 10-01T22:00Z.
+    expect(await createdOn('2026-10-01', '2026-10-02', 'Europe/Copenhagen')).toEqual(['t1']);
+    // Pacific/Kiritimati (UTC+14): 4 October is 10-03T10:00Z to 10-04T10:00Z (t4), 3 October the day before (t3).
+    expect(await createdOn('2026-10-04', '2026-10-05', 'Pacific/Kiritimati')).toEqual(['t4']);
+    expect(await createdOn('2026-10-03', '2026-10-04', 'Pacific/Kiritimati')).toEqual(['t3']);
+    // America/Los_Angeles (UTC-7): 2 October is 10-02T07:00Z to 10-03T07:00Z.
+    expect(await createdOn('2026-10-02', '2026-10-03', 'America/Los_Angeles')).toEqual(['t2']);
+    // The day daylight saving ends in Copenhagen (25 October 2026) starts at 24 October 22:00Z.
+    const { periodBounds } = await import('../src/dalux/overviews.js');
+    expect(new Date(periodBounds('2026-10-25', undefined, 'Europe/Copenhagen').from!).toISOString()).toBe('2026-10-24T22:00:00.000Z');
+    expect(new Date(periodBounds('2026-10-26', undefined, 'Europe/Copenhagen').from!).toISOString()).toBe('2026-10-25T23:00:00.000Z');
+  });
+
   it('says when the change feed was stopped before its end', async () => {
     const changes = TASKS[`${BASE}/2.3/projects/${P}/tasks/changes`]!.body as { items: unknown[] };
     const routes = {
