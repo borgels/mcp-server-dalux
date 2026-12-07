@@ -101,7 +101,8 @@ describe('the sink check', () => {
     };
     const filler = (n: number) => Array.from({ length: n }, () => String.fromCharCode(0x30 + random(43))).join('');
     let admitted = 0;
-    for (let round = 0; round < 40; round += 1) {
+    // Most windows come from our own texts (the tool list) and are refused; enough rounds that some are admitted.
+    for (let round = 0; round < 120; round += 1) {
       const text = texts[random(texts.length)]!;
       const start = random(text.length - 5);
       const window = text.slice(start, start + 6);

@@ -381,6 +381,16 @@ export interface FailureMetadata {
   httpStatus: number;
   /** The vendor's own id for the request, as a UUID or hex id only. */
   requestId?: string;
+  /**
+   * One of Dalux's documented error codes (Getting Started 2.0: E40001-E40005, E40101, E40301, E40401, E40402,
+   * E50001), when Dalux gave one. A fixed vocabulary: never any other text from the answer.
+   */
+  errorCode?: string;
+}
+
+/** A documented Dalux error code, or undefined. */
+export function documentedErrorCode(value: unknown): string | undefined {
+  return typeof value === 'string' && Object.hasOwn(ERROR_CODE_HINTS, value) ? value : undefined;
 }
 
 /**
@@ -418,7 +428,12 @@ function metadataOf(error: DaluxHttpError | UpstreamRedirectError): FailureMetad
   const status = error.status;
   if (!Number.isInteger(status) || status < 100 || status > 599) return undefined;
   const requestId = vendorRequestId(error.requestId);
-  return requestId === undefined ? { httpStatus: status } : { httpStatus: status, requestId };
+  const errorCode = error instanceof DaluxHttpError ? documentedErrorCode(error.errorCode) : undefined;
+  return {
+    httpStatus: status,
+    ...(requestId === undefined ? {} : { requestId }),
+    ...(errorCode === undefined ? {} : { errorCode }),
+  };
 }
 
 /** The whole text of an HTTP error: status, a documented code with our hint, and a parsed Retry-After. */
