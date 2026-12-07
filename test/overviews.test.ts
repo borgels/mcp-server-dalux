@@ -193,6 +193,16 @@ describe('task overview', () => {
     await expect(taskOverview(client(TASKS), { projectId: P, trend: 'week', since: '2025-01-01', until: '2026-01-01' })).rejects.toThrow('at most 26 periods');
   });
 
+  it('says so when the trend starts after today, and says how openAtEnd is counted', async () => {
+    const result = await taskOverview(client(TASKS), { projectId: P, trend: 'week', since: '2099-01-05', until: '2099-01-19' });
+    expect(result.trend?.map(p => p.opened)).toEqual([0, 0]);
+    expect(result.note).toContain('since is after today');
+    expect(result.note).toContain('present status');
+    const forms = await formOverview(client(FORMS), { projectId: P, trend: 'month', since: '2099-01-01', until: '2099-02-01' });
+    expect(forms.note).toContain('since is after today');
+    expect((await taskOverview(client(TASKS), { projectId: P, trend: 'week', since: '2026-09-28', until: '2026-10-12' })).note).not.toContain('since is after today');
+  });
+
   it('gives the last eight weeks when no period is given', () => {
     const periods = trendPeriods('week', {}, Date.parse('2026-12-07T10:00:00Z'));
     expect(periods).toHaveLength(8);
