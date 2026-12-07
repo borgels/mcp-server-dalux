@@ -34,6 +34,8 @@ export interface SandboxOptions {
 /** Memory a decoding may add to the process: a 24 MP photo needs about 500 MB while it is decoded. */
 export const DEFAULT_SANDBOX_HEADROOM_BYTES = 640 * 1024 * 1024;
 const WATCH_INTERVAL_MS = 10;
+/** How long a job waits for the process's memory to fall below the ceiling before it is refused as busy. */
+const SETTLE_MS = 2_000;
 const RESOURCE_LIMITS = { maxOldGenerationSizeMb: 256, maxYoungGenerationSizeMb: 32, stackSizeMb: 4, codeRangeSizeMb: 64 };
 /** Jobs that may wait for the worker; one call shows at most 10 images, so this leaves room for several callers. */
 export const MAX_QUEUED = 24;
@@ -97,6 +99,11 @@ export function runSandboxed(job: SandboxJob, options: SandboxOptions): Promise<
 async function runNow(job: SandboxJob, options: SandboxOptions): Promise<SandboxOutcome> {
   if (Date.now() >= options.deadline) return { ok: false, reason: 'time_limit' };
   const limit = currentCeiling();
+  // Memory freed by the previous worker goes back to the system with some delay: wait a little for it before refusing.
+  const settleUntil = Math.min(options.deadline, Date.now() + SETTLE_MS);
+  while (process.memoryUsage.rss() > limit && Date.now() < settleUntil) {
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
   if (process.memoryUsage.rss() > limit) return { ok: false, reason: 'busy' };
   const { url, execArgv, env } = workerFile();
   let worker: Worker;
