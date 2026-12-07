@@ -170,6 +170,8 @@ const SAMPLES: Record<string, Sample[]> = {
   task_overview: [{ projectId: '1001' }, { projectId: '1001', state: 'any', typeId: 't1' }],
   quality_overview: [{ projectId: '1001' }, { projectId: '1001', kind: 'test' }],
   form_overview: [{ projectId: '1001', since: '2026-01-01' }],
+  project_changes_since: [{ since: '2026-01-01' }, { projectId: '1001', since: '2026-01-01' }],
+  handover_readiness: [{ projectId: '1001' }],
   list_task_attachments: [{ projectId: '1001' }],
   list_forms: [{ projectId: '1001' }],
   get_form: [{ projectId: '1001', formId: 'f1' }],
@@ -254,8 +256,9 @@ describe('tool catalog', () => {
   it('lists every registered tool, matching the gateway definitions', async () => {
     expect(daluxToolCatalog.map(entry => entry.name)).toEqual(daluxGatewayTools.map(tool => tool.name));
     for (const entry of daluxToolCatalog) {
-      const { upstream, broad, ...definition } = entry;
+      const { upstream, broad, withoutPeople, ...definition } = entry;
       expect(broad, entry.name).toBe(false);
+      expect(withoutPeople, entry.name).toBe(['project_changes_since', 'handover_readiness'].includes(entry.name));
       expect(definition).toEqual(daluxGatewayTools.find(tool => tool.name === entry.name));
       for (const operation of upstream) {
         if (operation.access === 'read') {

@@ -1,5 +1,44 @@
 # Changelog
 
+## 0.9.0
+
+- **What has happened since a date** (#90): `project_changes_since` counts,
+  for one project or every project the call may reach (the person's own with
+  `actAs`, the allowlist; at most 25), the tasks opened and closed in the
+  period by usage and by responsible company, the tasks open now, new
+  registrations per inspection and test plan (by the creation date of the
+  registration's form, each form once per plan) and the forms created per
+  template. Closed means got its closed status in the period (change feed),
+  and the company of a closed task is the one responsible just before it was
+  closed. With one project also the tasks themselves (`limit`, default 20).
+  One project's failure on a call about all of them gives
+  `incomplete: [{ projectId, reason: 'unreadable' }]`, not an error.
+- **Ready for handover** (#92): `handover_readiness` gives `status`
+  (`ready`, `not_ready`, `unknown`) and `blockers` with counts: control points
+  without a registration, with only open registrations (every registration's
+  form still open), and zones without a registration, per plan and listed;
+  open forms by template, oldest first; open defects, approvals and safety
+  issues by usage and responsible company (safety observations and good
+  practice counted apart). `unknown` when nothing blocks but a list could not
+  be read to its end or a task has no known status.
+- Both answer in a **fixed form** (`outputSchema` on the MCP server and in the
+  gateway catalog, data as `structuredContent`) and **name no person**: no
+  user id, name or email of ours, the responsible user as their company, and
+  no `actingUser`. The catalog marks them `withoutPeople: true`, so a host
+  that grants tools per role can give them to a role that sees companies, not
+  people. Read only; nothing kept between calls; `complete: false` with
+  `incomplete` (`list_too_long`, `unreadable`, `too_many_projects`,
+  `membership_unreadable`) when something could not be read.
+- A separate status tool for the site meeting (#91) was not built after an
+  independent value review; its two gaps went into the existing overviews:
+  - `task_overview`: `daysOpen` on open rows, and `orderBy: 'created'` (the
+    oldest task first, as opposed to the longest since its last change).
+  - `form_overview`: `counts.openNow`, the forms not closed now whatever the
+    period.
+- Key admission also refuses a key that shares a piece of 6 characters with
+  one of our texts as it stands in JSON (`"text":"Invalid input…"`), where the
+  quote or separator before or after it is part of the piece.
+
 ## 0.8.1
 
 - **Overviews for charts** (#88): an AI app can draw the course of a project

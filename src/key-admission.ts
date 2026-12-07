@@ -42,9 +42,17 @@ let corpusPieces: Set<string> | undefined;
 function pieces(): Set<string> {
   if (!corpusPieces) {
     corpusPieces = new Set();
-    for (const text of [...FIXED_CORPUS, KEY_REFUSED]) {
+    const add = (text: string) => {
       for (let i = 0; i + KEY_FRAGMENT_LENGTH <= text.length; i += 1) {
-        corpusPieces.add(text.slice(i, i + KEY_FRAGMENT_LENGTH));
+        corpusPieces!.add(text.slice(i, i + KEY_FRAGMENT_LENGTH));
+      }
+    };
+    for (const text of [...FIXED_CORPUS, KEY_REFUSED]) {
+      add(text);
+      // As a JSON string between the structure around it (`"text":"Invalid input…"`): a piece across the boundary
+      // is ours too.
+      for (const before of ['', ':', ',', '[', '{']) {
+        for (const after of ['', ',', ']', '}', ':']) add(`${before}${JSON.stringify(text)}${after}`);
       }
     }
   }

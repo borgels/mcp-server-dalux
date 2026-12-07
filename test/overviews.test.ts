@@ -55,6 +55,25 @@ describe('task overview', () => {
     expect(result.tasks.map(row => row.taskId)).toEqual(['t1', 't3', 't4', 't2']);
   });
 
+  it('gives days open on open tasks and orders them by creation on request', async () => {
+    const changes = TASKS[`${BASE}/2.3/projects/${P}/tasks/changes`]!.body as { items: unknown[] };
+    const routes = {
+      ...TASKS,
+      [`${BASE}/2.3/projects/${P}/tasks/changes`]: {
+        body: { ...changes, items: [...changes.items, { taskId: 't1', timestamp: '2026-10-20T08:00:00Z', action: 'comment', fields: { status: 'Open' } }] },
+      },
+    };
+    const c = client(routes);
+    const waiting = await taskOverview(c, { projectId: P });
+    expect(waiting.tasks.map(r => r.taskId)).toEqual(['t3', 't1']);
+    const oldest = await taskOverview(c, { projectId: P, orderBy: 'created' });
+    expect(oldest.tasks.map(r => r.taskId)).toEqual(['t1', 't3']);
+    const days = Math.floor((Date.now() - Date.parse('2026-10-01T08:00:00Z')) / 86_400_000);
+    expect(oldest.tasks[0]!.daysOpen).toBe(days);
+    const closed = await taskOverview(c, { projectId: P, state: 'closed' });
+    expect(closed.tasks[0]!.daysOpen).toBeNull();
+  });
+
   it('filters on state, usage, responsible, creator and work package', async () => {
     const c = client(TASKS);
     expect((await taskOverview(c, { projectId: P })).tasks.map(r => r.taskId)).toEqual(['t1', 't3']);
@@ -287,7 +306,7 @@ const FORMS: Record<string, Stub> = {
 describe('form overview', () => {
   it('counts forms by status and template, newest first, without deleted ones', async () => {
     const result = await formOverview(client(FORMS), { projectId: P });
-    expect(result.counts).toEqual({ forms: 3, byStatus: { closed: 2, open: 1 }, byTemplate: { APV: { closed: 1, open: 1 }, Sikkerhedsrunde: { closed: 1 } } });
+    expect(result.counts).toEqual({ forms: 3, openNow: 1, byStatus: { closed: 2, open: 1 }, byTemplate: { APV: { closed: 1, open: 1 }, Sikkerhedsrunde: { closed: 1 } } });
     expect(result.forms.map(form => form.formId)).toEqual(['f3', 'f1', 'f2']);
   });
 

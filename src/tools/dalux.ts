@@ -68,6 +68,13 @@ import { EXPORT_PATH_REFUSED } from '../fallbacks.js';
 import { exportWorkspace } from '../export/workspace.js';
 import { exportQualityPlans, parseSince } from '../export/quality-plans.js';
 import { formOverview, MAX_OVERVIEW_ROWS, qualityOverview, TASK_USAGES, taskOverview } from '../dalux/overviews.js';
+import {
+  handoverOutputShape,
+  handoverReadiness,
+  MAX_SUMMARY_PROJECTS,
+  projectChangesOutputShape,
+  projectChangesSince,
+} from '../dalux/summaries.js';
 import { actFor, adminRefusal, ownAmong, projectsOfPerson, withActingUser, withDefaultAdmin } from '../dalux/act-for.js';
 import { DaluxRefusalError } from '../dalux/refusal.js';
 import type { ActAs } from '../act-as.js';
@@ -197,6 +204,18 @@ export interface DaluxToolDefinition<S extends z.ZodRawShape = z.ZodRawShape> {
   inputShape: S;
   /** Strict object built from inputShape: unknown arguments are rejected. */
   inputSchema: z.ZodObject;
+  /**
+   * The fixed form of the tool's answer (MCP outputSchema), when it has one. Declared on the MCP server's tool and in
+   * the gateway catalog; an answer that does not fit is never refused, it goes on as text only (mcpToolResult).
+   */
+  outputShape?: z.ZodRawShape;
+  /** Strict object built from outputShape. */
+  outputSchema?: z.ZodObject;
+  /**
+   * The answer names no person (no user id, name or email of ours; companies instead), so the person's own user id
+   * (actingUser) is not added either. A host can give such a tool to a role that sees companies, not people.
+   */
+  withoutPeople?: boolean;
   annotations: ToolAnnotations;
   /** Whether the result carries content authored in Dalux (vs. server metadata). */
   returnsDaluxContent: boolean;
@@ -229,7 +248,7 @@ export function defaultToolRuntime(): ToolRuntime {
 let activeExports = 0;
 
 function defineTool<S extends z.ZodRawShape>(
-  definition: Omit<DaluxToolDefinition<S>, 'inputSchema'>,
+  definition: Omit<DaluxToolDefinition<S>, 'inputSchema' | 'outputSchema'>,
 ): DaluxToolDefinition {
   const description = definition.returnsDaluxContent
     ? `${definition.description} ${UNTRUSTED_CONTENT_NOTE}`
@@ -241,6 +260,7 @@ function defineTool<S extends z.ZodRawShape>(
     ...definition,
     description,
     inputSchema: z.strictObject(definition.inputShape),
+    ...(definition.outputShape ? { outputSchema: z.strictObject(definition.outputShape) } : {}),
     upstream: resolvesProject ? [...definition.upstream, read(PROJECT_LIST_PATH)] : definition.upstream,
   } as unknown as DaluxToolDefinition;
 }
@@ -571,7 +591,7 @@ export const DALUX_TOOLS: DaluxToolDefinition[] = [
     name: 'dalux_task_overview',
     title: 'Task Overview (Dalux Field)',
     description:
-      'The state of every task, defect (mangel), approval, safety issue, safety observation and good practice on a project in one answer: open or closed, Dalux status, responsible user, assigned role, work package, type, location, last change and when it was closed, with counts by status, type, usage and open per responsible user and per work package; with byCompany also open per responsible company, and with trend the tasks opened, closed and open per week or month. Dalux gives status and responsible user only in its change feed, so this reads the task list and the change feed and keeps the latest value per task. Filters: state (open/closed/any), usage, typeId, responsibleUserId, createdByUserId, workpackageId, and a period (since/until on the last change or the creation date). Open tasks come first, longest waiting on top; closed tasks last, newest on top. Use it for "which defects are open", "what is waiting on the subcontractor" or "my open tasks" (responsibleUserId or createdByUserId: a user id from dalux_list_project_users, or "me" when the host says who the person is).',
+      'The state of every task, defect (mangel), approval, safety issue, safety observation and good practice on a project in one answer: open or closed, Dalux status, responsible user, assigned role, work package, type, location, last change, when it was closed and days open, with counts by status, type, usage and open per responsible user and per work package; with byCompany also open per responsible company, and with trend the tasks opened, closed and open per week or month. Dalux gives status and responsible user only in its change feed, so this reads the task list and the change feed and keeps the latest value per task. Filters: state (open/closed/any), usage, typeId, responsibleUserId, createdByUserId, workpackageId, and a period (since/until on the last change or the creation date). Open tasks come first, longest waiting on top (orderBy created: oldest on top); closed tasks last, newest on top. Use it for "which defects are open", "what is waiting on the subcontractor" or "my open tasks" (responsibleUserId or createdByUserId: a user id from dalux_list_project_users, or "me" when the host says who the person is).',
     inputShape: {
       projectId: projectIdSchema,
       state: z.enum(['open', 'closed', 'any']).default('open').describe('open (default): not closed; closed; any.'),
@@ -599,6 +619,10 @@ export const DALUX_TOOLS: DaluxToolDefinition[] = [
         .describe(
           'Add trend: per week (Monday) or month in timeZone (default UTC) the tasks opened, closed and open at its end, for drawing the course over time. Counts every task matching the filters other than state and period. since/until set the periods (whole weeks or months); without since the last 8 weeks or 6 months, at most 26 periods.',
         ),
+      orderBy: z
+        .enum(['lastChange', 'created'])
+        .default('lastChange')
+        .describe('Order of the open tasks: longest since the last change first (default; what has waited longest), or created: the oldest task first.'),
       limit: z
         .number()
         .int()
@@ -645,7 +669,7 @@ export const DALUX_TOOLS: DaluxToolDefinition[] = [
     name: 'dalux_form_overview',
     title: 'Form Overview (Dalux Field)',
     description:
-      'The forms and checklists on a project in one answer (for example APV, safety rounds, KS checklists and site supervision): counts by status and by template, and the forms newest first with template, status, work package, creator and dates. Filters: since and until (created in that period), template (exact name, case-insensitive), status, createdByUserId, workpackageId. With trend: forms created per week or month by template. Use it for "how many safety rounds this month" or "which checklists are still open"; dalux_get_form gives the answered fields of one form.',
+      'The forms and checklists on a project in one answer (for example APV, safety rounds, KS checklists and site supervision): counts by status and by template, the forms open now (whatever the period), and the forms newest first with template, status, work package, creator and dates. Filters: since and until (created in that period), template (exact name, case-insensitive), status, createdByUserId, workpackageId. With trend: forms created per week or month by template. Use it for "how many safety rounds this month" or "which checklists are still open"; dalux_get_form gives the answered fields of one form.',
     inputShape: {
       projectId: projectIdSchema,
       since: z
@@ -680,6 +704,92 @@ export const DALUX_TOOLS: DaluxToolDefinition[] = [
     upstream: [read('/2.2/projects/{projectId}/forms')],
     handler: async (client, input) => formOverview(client, input),
     auditDetails: result => ({ forms: (result as { counts?: { forms?: number } } | undefined)?.counts?.forms ?? 0 }),
+  }),
+  defineTool({
+    name: 'dalux_project_changes_since',
+    title: 'Changes Since a Date (Dalux Field)',
+    description:
+      `What has happened since a date on one project, or on every project the call may reach (at most ${MAX_SUMMARY_PROJECTS}), in one answer: per project the tasks and defects opened and closed in the period by usage and by responsible company, the tasks open now, new registrations in the inspection and test plans per plan, and the forms and checklists created per template, with totals. With one projectId also the opened and closed tasks themselves. Counted across every page Dalux returns; closed means got its closed status in the period (change feed), and the company of a closed task is the one responsible just before it was closed. No people: responsible users are given as their company. complete is false, with incomplete saying which project and why, when a list could not be read to its end. Use it for "what has happened on the project since Monday", "what is new on my projects since I was away" or "which defects were closed since the last site meeting"; dalux_task_overview gives a single project's tasks with every filter.`,
+    inputShape: {
+      projectId: optionalProjectIdSchema('One project; leave out for every project the call may reach.'),
+      since: z
+        .string()
+        .trim()
+        .regex(SINCE_PATTERN, 'Use YYYY-MM-DD or an ISO date-time with zone.')
+        .describe('Start of the period: a date (YYYY-MM-DD, the start of that day in timeZone) or an ISO date-time with zone.'),
+      until: dateSchema('End of the period (exclusive), as since; default now.'),
+      timeZone: timeZoneSchema,
+      limit: z
+        .number()
+        .int()
+        .min(0)
+        .max(MAX_OVERVIEW_ROWS)
+        .optional()
+        .describe('With one projectId: the opened and the closed tasks to list (default 20 each); the counts always cover every task.'),
+    },
+    outputShape: projectChangesOutputShape,
+    withoutPeople: true,
+    annotations: READ_TOOL_ANNOTATIONS,
+    returnsDaluxContent: true,
+    summary: 'Summarised the changes since a date.',
+    upstream: [
+      read(PROJECT_LIST_PATH),
+      read('/5.2/projects/{projectId}/tasks'),
+      read('/2.3/projects/{projectId}/tasks/changes'),
+      read('/1.2/projects/{projectId}/users'),
+      read('/3.1/projects/{projectId}/companies'),
+      read('/2.2/projects/{projectId}/forms'),
+      ...(['inspection', 'test'] as const).flatMap(kind =>
+        (['plans', 'items', 'registrations'] as const).map(part => read(PLAN_PATHS[kind][part])),
+      ),
+    ],
+    handler: async (client, input) => projectChangesSince(client, input),
+    auditDetails: result => {
+      const value = (result ?? {}) as { totals?: { projects?: number; tasksOpened?: number; tasksClosed?: number }; complete?: boolean };
+      return {
+        projects: value.totals?.projects ?? 0,
+        tasksOpened: value.totals?.tasksOpened ?? 0,
+        tasksClosed: value.totals?.tasksClosed ?? 0,
+        complete: value.complete === true,
+      };
+    },
+  }),
+  defineTool({
+    name: 'dalux_handover_readiness',
+    title: 'Ready for Handover (Dalux Field)',
+    description:
+      'Whether a project is ready for handover, in one answer: status ready, not_ready or unknown, and blockers with counts. Control points in the inspection and test plans without a registration, with only open registrations, or (with zones) a zone without a registration, per plan and listed; forms and checklists still open, by template, oldest first; open defects, approvals and safety issues by usage and responsible company, oldest first (safety observations and good practice counted apart). unknown when nothing blocks but a list could not be read to its end or a task has no known status. Counted across every page Dalux returns. No people: responsible users are given as their company. Filter by workpackageId. Use it for "are we ready for handover", "which control points still lack a registration" or before the QA folder is put together.',
+    inputShape: {
+      projectId: projectIdSchema,
+      workpackageId: idSchema.optional().describe('Only plans, forms and tasks in this work package (dalux_list_work_packages).'),
+      limit: z
+        .number()
+        .int()
+        .min(0)
+        .max(MAX_OVERVIEW_ROWS)
+        .optional()
+        .describe(`Rows in each list (default 20, max ${MAX_OVERVIEW_ROWS}); the counts always cover everything.`),
+    },
+    outputShape: handoverOutputShape,
+    withoutPeople: true,
+    annotations: READ_TOOL_ANNOTATIONS,
+    returnsDaluxContent: true,
+    summary: 'Checked the project for handover.',
+    upstream: [
+      ...(['inspection', 'test'] as const).flatMap(kind =>
+        (['plans', 'items', 'itemZones', 'registrations'] as const).map(part => read(PLAN_PATHS[kind][part])),
+      ),
+      read('/2.2/projects/{projectId}/forms'),
+      read('/5.2/projects/{projectId}/tasks'),
+      read('/2.3/projects/{projectId}/tasks/changes'),
+      read('/1.2/projects/{projectId}/users'),
+      read('/3.1/projects/{projectId}/companies'),
+    ],
+    handler: async (client, input) => handoverReadiness(client, input),
+    auditDetails: result => {
+      const value = (result ?? {}) as { status?: string; blockers?: unknown[] };
+      return { status: value.status ?? 'unknown', blockers: value.blockers?.length ?? 0 };
+    },
   }),
   defineTool({
     name: 'dalux_list_work_packages',
@@ -1035,6 +1145,7 @@ export function registerDaluxTools(
         title: tool.title,
         description: tool.description,
         inputSchema: tool.inputSchema,
+        ...(tool.outputSchema ? { outputSchema: tool.outputSchema } : {}),
         annotations: tool.annotations,
       },
       async (input: Record<string, unknown>) => {
@@ -1199,7 +1310,7 @@ export async function executeDaluxTool(
     if (tool.name === 'dalux_list_projects' && input.includeTemplates !== true) {
       answer = await projectsOfPerson(client, answer as PageResult, typeof input.pageLink !== 'string');
     }
-    const result = withActingUser(withResolvedProject(answer, resolved), actingUserId);
+    const result = withActingUser(withResolvedProject(answer, resolved), tool.withoutPeople ? undefined : actingUserId);
     await writeAuditEvent({
       requestId,
       tool: tool.name,
@@ -1262,10 +1373,24 @@ export function compactJson(data: unknown): string {
   return JSON.stringify(data ?? null);
 }
 
-function mcpToolResult(tool: DaluxToolDefinition, data: unknown) {
+/** In front of an answer that did not fit the tool's fixed form: the call went through, the data is below as text. */
+export const OUTPUT_NOT_IN_FORM_NOTE =
+  "The call succeeded, but the answer did not match the tool's declared output form, so it is given as text only below. Do not repeat the call.";
+
+/**
+ * The MCP result of a successful call. A tool with a fixed form returns its data as structuredContent too, after
+ * checking it against the form; the JSON text stays first for clients that read only text. An answer that does not fit
+ * is never refused: it goes on as text only, behind a note that the call succeeded, marked as an error for the protocol
+ * only, because a client that has the form refuses a successful answer without structuredContent.
+ */
+export function mcpToolResult(tool: DaluxToolDefinition, data: unknown) {
   const content: Array<{ type: 'text'; text: string }> = [{ type: 'text', text: compactJson(data) }];
   if (tool.returnsDaluxContent) {
     content.push({ type: 'text', text: UNTRUSTED_RESULT_NOTE });
   }
-  return { content };
+  if (!tool.outputSchema) return { content };
+  if (!tool.outputSchema.safeParse(data).success) {
+    return { isError: true, content: [{ type: 'text' as const, text: OUTPUT_NOT_IN_FORM_NOTE }, ...content] };
+  }
+  return { content, structuredContent: data as Record<string, unknown> };
 }

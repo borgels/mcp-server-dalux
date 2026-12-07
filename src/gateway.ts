@@ -66,6 +66,11 @@ export interface GatewayToolDefinition {
   riskLevel: GatewayRiskLevel;
   enabledByDefault: boolean;
   inputSchema: GatewayJsonObject;
+  /**
+   * The fixed form of the tool's answer, as JSON Schema with an object root, when the tool has one. A successful call
+   * then returns its data as `structuredContent` in this form.
+   */
+  outputSchema?: GatewayJsonObject;
 }
 
 /**
@@ -116,6 +121,10 @@ export interface GatewayToolCatalogEntry {
   readonly riskLevel: GatewayRiskLevel;
   readonly enabledByDefault: boolean;
   readonly inputSchema: { readonly [key: string]: GatewayReadonlyJsonValue };
+  /** The fixed form of the tool's answer, when it has one (see GatewayToolDefinition.outputSchema). */
+  readonly outputSchema?: { readonly [key: string]: GatewayReadonlyJsonValue };
+  /** True when the answer names no person (companies instead), so a host can give it to a role that sees no people. */
+  readonly withoutPeople: boolean;
   readonly upstream: readonly GatewayUpstreamOperation[];
   /**
    * True when the tool can read more than its name says (anything in the
@@ -189,9 +198,9 @@ const GATEWAY_PREFIX = /^dalux_/;
  * strict mode unless format plugins are installed, and zod already checks
  * these values when the call runs.
  */
-function toGatewayJsonSchema(tool: DaluxToolDefinition): GatewayJsonObject {
-  const { $schema: _ignored, ...schema } = z.toJSONSchema(tool.inputSchema, {
-    io: 'input',
+function toGatewayJsonSchema(schemaOf: z.ZodObject, io: 'input' | 'output' = 'input'): GatewayJsonObject {
+  const { $schema: _ignored, ...schema } = z.toJSONSchema(schemaOf, {
+    io,
     override: ctx => {
       delete (ctx.jsonSchema as Record<string, unknown>).format;
     },
@@ -213,7 +222,8 @@ function toGatewayDefinition(tool: DaluxToolDefinition): GatewayToolDefinition {
     description: tool.description,
     riskLevel: tool.annotations.readOnlyHint ? 'read' : 'write',
     enabledByDefault: tool.annotations.readOnlyHint,
-    inputSchema: toGatewayJsonSchema(tool),
+    inputSchema: toGatewayJsonSchema(tool.inputSchema),
+    ...(tool.outputSchema ? { outputSchema: toGatewayJsonSchema(tool.outputSchema, 'output') } : {}),
   };
 }
 
@@ -238,6 +248,7 @@ export const daluxToolCatalog: readonly GatewayToolCatalogEntry[] = deepFreeze(
     ...toGatewayDefinition(tool),
     upstream: tool.upstream.map(operation => ({ ...operation })),
     broad: false,
+    withoutPeople: tool.withoutPeople === true,
   })),
 );
 

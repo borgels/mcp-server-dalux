@@ -247,6 +247,8 @@ export const READ_TOOLS: ReadonlySet<string> = new Set([
   'dalux_list_task_attachments',
   'dalux_form_overview',
   'dalux_quality_overview',
+  'dalux_project_changes_since',
+  'dalux_handover_readiness',
   'dalux_list_forms',
   'dalux_get_form',
   'dalux_list_form_attachments',
