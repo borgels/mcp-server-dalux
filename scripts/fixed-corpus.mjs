@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Writes src/fixed-corpus.generated.ts: every string literal in src/ (and the static parts of every template
-// literal) of 6 characters or more, read with the TypeScript parser. A gateway refuses a key that shares a piece of 6
+// literal, and the property names of object literals) of 6 characters or more, read with the TypeScript parser. A gateway refuses a key that shares a piece of 6
 // characters with any of them, so no text of our own can ever hold a piece of a key. `--check` exits 1 when the file
 // is out of date (run by test/fixed-corpus.test.ts), so a new text cannot be forgotten.
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -28,6 +28,10 @@ export function corpus() {
     const source = ts.createSourceFile(relative(ROOT, path), text, ts.ScriptTarget.Latest, true);
     const visit = node => {
       if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) found.add(node.text);
+      // Property names of object literals become field names in answers ("httpStatus"), so they are our texts too.
+      else if ((ts.isPropertyAssignment(node) || ts.isShorthandPropertyAssignment(node)) && ts.isIdentifier(node.name)) {
+        found.add(node.name.text);
+      }
       else if (ts.isTemplateExpression(node)) {
         found.add(node.head.text);
         for (const span of node.templateSpans) found.add(span.literal.text);
