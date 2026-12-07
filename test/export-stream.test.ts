@@ -49,7 +49,7 @@ const { EXPORT_FILE_REFUSED, EXPORT_STREAM_INTERRUPTED } = await import('../src/
 const { tableCrc32 } = await import('../src/export/zip.js');
 const { BASE } = await import('./helpers.js');
 
-const KEY = 'Zq7pX2vK9mWb4TnR8yLc3HdJ6fGs1QeU';
+const KEY = 'Zq7pX2vK9mWb4TnR8yLc3HdJ6fGs1QeU'; // gitleaks:allow
 const PROJECT = '900000000000000001';
 const ORIGIN = new URL(BASE).origin;
 const P = `${BASE}/1.2/projects/${PROJECT}`;
