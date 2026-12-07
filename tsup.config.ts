@@ -1,11 +1,11 @@
+import { copyFileSync } from 'node:fs';
 import { build } from 'esbuild';
 import { defineConfig } from 'tsup';
 
 /**
  * The worker (src/dalux/media-worker.ts) is bundled on its own, libraries included, and put into the package's code as
- * a string (src/dalux/worker-source.ts), so it runs from a data: URL without a file of its own at run time. Builtins are
- * loaded through a require made at the current directory: a data: module cannot resolve anything else, and needs nothing
- * else.
+ * a string (src/dalux/worker-source.ts), so it runs from a data: URL without a file of its own at run time. Its
+ * libraries' `require` calls get Node's built-in modules only (process.getBuiltinModule).
  */
 const inlineWorker = {
   name: 'inline-worker',
@@ -25,7 +25,11 @@ const inlineWorker = {
         write: false,
         minify: true,
         legalComments: 'eof',
-        banner: { js: "import{createRequire as __daluxRequire}from'node:module';const require=__daluxRequire(process.cwd()+'/');" },
+        // The worker needs Node's own modules only: `require` gives those and refuses anything else, so nothing is
+        // ever loaded from the working directory or node_modules at run time.
+        banner: {
+          js: "/*! mcp-server-dalux image worker. Bundles jpeg-js (BSD-3-Clause; decoder Apache-2.0; encoder BSD-3-Clause, Adobe Systems) and pngjs (MIT): copyright notices and license texts in THIRD_PARTY_LICENSES.txt of the package. */\nconst require=(name)=>{const found=process.getBuiltinModule(name);if(!found)throw new Error('Only Node built-in modules are available in the worker.');return found;};",
+        },
       });
       const code = result.outputFiles[0]!.text;
       return { contents: `export const WORKER_SOURCE: string | undefined = ${JSON.stringify(code)};`, loader: 'ts' };
@@ -40,4 +44,9 @@ export default defineConfig({
   clean: true,
   sourcemap: true,
   esbuildPlugins: [inlineWorker],
+  // The notices of the bundled libraries travel with dist/ too, for a host that copies only the built files.
+  onSuccess: async () => {
+    copyFileSync('NOTICE', 'dist/NOTICE');
+    copyFileSync('THIRD_PARTY_LICENSES.txt', 'dist/THIRD_PARTY_LICENSES.txt');
+  },
 });

@@ -5,15 +5,15 @@ import { requireBoxPro } from './license.js';
 import { FILE_DELETED_MESSAGE, fileMetadata, revisionOf, type FileRef } from './file-links.js';
 import { DEFAULT_MAX_EDGE, sniffType, type PreparedImage } from './media.js';
 import { runSandboxed } from './sandbox.js';
-import { MAX_PDF_PAGES, PDF_REFUSAL_TEXTS, pdfText } from './pdf.js';
 
 /** Time to prepare one image (a 24 MP photo takes about a second). */
 const IMAGE_TIME_LIMIT_MS = 10_000;
 
 /**
- * Showing photos, drawings and documents in the conversation: the bytes are fetched from Dalux, made ready for an AI
- * app (images scaled down as JPEG/PNG, PDFs as their text) and returned as MCP content in the same answer. Nothing is
- * kept: no cache, no disk, and each file is let go before the next one is fetched.
+ * Showing photos and drawings in the conversation: the bytes are fetched from Dalux, made ready for an AI app (images
+ * scaled down as JPEG/PNG, in a worker thread: src/dalux/sandbox.ts) and returned as MCP content in the same answer.
+ * Other attachments (PDFs, documents) are listed with their name, to be opened in Dalux or through a link; their
+ * content is not read here. Nothing is kept: no cache, no disk, and each file is let go before the next one is fetched.
  *
  * Dalux Build API 4.15, as observed: task attachments (GET /1.1/projects/{projectId}/tasks/attachments) and form
  * attachments (GET /2.1/projects/{projectId}/forms/attachments) are project-wide incremental lists; each item names its
@@ -44,15 +44,13 @@ export const DEFAULT_MAX_IMAGES = 5;
 export const MAX_IMAGES_LIMIT = 10;
 /** All images of one answer together, after scaling. Keeps the answer well inside what AI apps take in one result. */
 export const MAX_TOTAL_IMAGE_BYTES = 4 * 1024 * 1024;
-/** Text taken from one PDF, and from all documents of one answer. */
-export const DEFAULT_MAX_DOCUMENT_CHARS = 40_000;
-export const MAX_DOCUMENT_CHARS_LIMIT = 100_000;
 /** The whole call: well inside the time AI apps wait for a tool (Claude: 240 s). */
 const CALL_DEADLINE_MS = 150_000;
 const MAX_LIST_ROUNDS = 40;
 
 const IMAGE_NAME = /\.(jpe?g|png)$/i;
-const TEXT_TYPE = /^(text\/|application\/(json|xml|csv))/;
+/** What a person is told about an attachment that is not an image: where to open it. */
+const OPEN_IN_DALUX = 'not an image: open it in Dalux';
 
 type Json = Record<string, unknown>;
 
@@ -100,12 +98,10 @@ export interface ShownEntry {
   fileName: string | null;
   created: string | null;
   fieldName?: string | null;
-  shown: 'image' | 'text' | false;
+  shown: 'image' | false;
   width?: number;
   height?: number;
   sizeBytes?: number;
-  pages?: number;
-  textTruncated?: boolean;
   reason?: string;
 }
 
@@ -121,12 +117,10 @@ export interface ShowAttachmentsInput {
   attachmentIds?: string[];
   maxImages?: number;
   maxEdge?: number;
-  includeDocuments?: boolean;
-  maxDocumentChars?: number;
 }
 
 /**
- * dalux_show_attachments: the photos (and PDF text) on one task or form, in the conversation. For a form this is also
+ * dalux_show_attachments: the photos on one task or form, in the conversation. For a form this is also
  * how the photos of an inspection or test plan registration are shown (the registration names its form).
  */
 export async function showAttachments(client: DaluxClient, input: ShowAttachmentsInput): Promise<Json> {
@@ -199,8 +193,6 @@ export async function showAttachments(client: DaluxClient, input: ShowAttachment
   const budget: Budget = {
     images: Math.min(input.maxImages ?? DEFAULT_MAX_IMAGES, MAX_IMAGES_LIMIT),
     imageBytes: MAX_TOTAL_IMAGE_BYTES,
-    chars: Math.min(input.maxDocumentChars ?? DEFAULT_MAX_DOCUMENT_CHARS, MAX_DOCUMENT_CHARS_LIMIT),
-    pages: MAX_PDF_PAGES,
     deadline,
   };
   let position = 0;
@@ -216,13 +208,14 @@ export async function showAttachments(client: DaluxClient, input: ShowAttachment
       entry.reason = 'Dalux gave no download link';
       continue;
     }
+    // Only images are fetched: a PDF or another document is listed by its name, never read.
     const looksLikeImage = entry.kind === 'location' || IMAGE_NAME.test(entry.fileName ?? '');
-    if (looksLikeImage && budget.images === 0) {
-      entry.reason = 'image limit reached';
+    if (!looksLikeImage) {
+      entry.reason = OPEN_IN_DALUX;
       continue;
     }
-    if (!looksLikeImage && /\.pdf$/i.test(entry.fileName ?? '') && (input.includeDocuments === false || budget.chars === 0)) {
-      entry.reason = input.includeDocuments === false ? 'documents not asked for' : 'text limit reached';
+    if (budget.images === 0) {
+      entry.reason = 'image limit reached';
       continue;
     }
     let bytes: Uint8Array;
@@ -237,13 +230,12 @@ export async function showAttachments(client: DaluxClient, input: ShowAttachment
   }
 
   const shownImages = chosen.filter(c => c.entry.shown === 'image').length;
-  const shownDocuments = chosen.filter(c => c.entry.shown === 'text').length;
-  const notShown = chosen.length - shownImages - shownDocuments;
+  const notShown = chosen.length - shownImages;
   const notes: string[] = [];
   if (chosen.length === 0) notes.push(wanted ? 'None of the given attachmentIds is on this ' + (onTask ? 'task.' : 'form.') : `The ${onTask ? 'task' : 'form'} has no attachments.`);
   if (notShown > 0) {
     notes.push(
-      `${notShown} attachment(s) are not shown (see reason). Pass their attachmentId in attachmentIds to show them in another call; other formats can only be opened in Dalux.`,
+      `${notShown} attachment(s) are not shown (see reason). Images over the limit: pass their attachmentId in attachmentIds to show them in another call. PDFs and other documents are opened in Dalux.`,
     );
   }
   if (missing.length > 0) notes.push(`${missing.length} of the given attachmentIds were not found on this ${onTask ? 'task' : 'form'}.`);
@@ -253,7 +245,6 @@ export async function showAttachments(client: DaluxClient, input: ShowAttachment
       [ownerField]: ownerId,
       attachments: chosen.map(c => c.entry),
       shownImages,
-      shownDocuments,
       notShown,
       ...(notes.length ? { note: notes.join(' ') } : {}),
     },
@@ -264,14 +255,11 @@ export async function showAttachments(client: DaluxClient, input: ShowAttachment
 interface Budget {
   images: number;
   imageBytes: number;
-  chars: number;
-  /** PDF pages left for this answer. */
-  pages: number;
   /** When the whole answer must be done (Date.now() ms). */
   deadline: number;
 }
 
-/** Turn one downloaded file into blocks: an image, a PDF's text, or a reason it is not shown. */
+/** Turn one downloaded file into blocks: an image, or a reason it is not shown. */
 async function showBytes(
   client: DaluxClient,
   bytes: Uint8Array,
@@ -279,7 +267,7 @@ async function showBytes(
   label: string,
   blocks: ShownBlock[],
   budget: Budget,
-  options: { maxEdge?: number; includeDocuments?: boolean },
+  options: { maxEdge?: number },
 ): Promise<void> {
   // The whole key in the file's bytes: nothing of the file is passed on.
   if (client.redactor.matchesBytes(bytes)) {
@@ -303,7 +291,9 @@ async function showBytes(
           ? 'preparing the image took too long'
           : outcome.reason === 'memory'
             ? 'the image needs more memory than allowed'
-            : (outcome.message ?? 'The image could not be read.');
+            : outcome.reason === 'busy'
+              ? 'the server is busy with other images; try again in a moment'
+              : (outcome.message ?? 'The image could not be read.');
       return;
     }
     const image = outcome.value as PreparedImage;
@@ -324,41 +314,7 @@ async function showBytes(
     blocks.push({ type: 'image', data: Buffer.from(image.bytes).toString('base64'), mimeType: image.mimeType });
     return;
   }
-  if (kind === 'pdf') {
-    if (options.includeDocuments === false) {
-      entry.reason = 'documents not asked for';
-      return;
-    }
-    if (budget.chars === 0) {
-      entry.reason = 'text limit reached';
-      return;
-    }
-    if (budget.pages === 0) {
-      entry.reason = 'page limit of this answer reached';
-      return;
-    }
-    const pdf = await pdfText(bytes, { chars: budget.chars, pages: budget.pages, deadline: budget.deadline });
-    if (!pdf) {
-      entry.reason = 'the PDF could not be read';
-      return;
-    }
-    if ('refused' in pdf) {
-      entry.reason = PDF_REFUSAL_TEXTS[pdf.refused];
-      return;
-    }
-    entry.pages = pdf.pages;
-    budget.pages = Math.max(0, budget.pages - pdf.pagesRead);
-    if (pdf.text.trim() === '') {
-      entry.reason = 'the PDF has no text layer (a scan or a drawing)';
-      return;
-    }
-    budget.chars -= pdf.text.length;
-    entry.shown = 'text';
-    if (pdf.truncated) entry.textTruncated = true;
-    blocks.push({ type: 'text', text: `${captionOf(label, entry)}\n${pdf.text}` });
-    return;
-  }
-  entry.reason = `format not shown here (${kind === 'unknown' ? 'not an image or PDF' : kind})`;
+  entry.reason = kind === 'unknown' || kind === 'pdf' ? OPEN_IN_DALUX : `format not shown here (${kind})`;
 }
 
 function captionOf(label: string, entry: ShownEntry): string {
@@ -372,12 +328,12 @@ function captionOf(label: string, entry: ShownEntry): string {
 
 export interface ShowFileInput extends FileRef {
   maxEdge?: number;
-  maxDocumentChars?: number;
 }
 
 /**
- * dalux_show_file: one Box file revision in the conversation: an image as an image, a PDF or text file as its text.
- * Other formats (models, DWG, Office files) are refused with a pointer to dalux_get_file_link.
+ * dalux_show_file: one Box file revision in the conversation, when it is an image. Anything else (a PDF, a model, DWG,
+ * an Office file) is not read: the answer points to dalux_get_file_link. The file's size is checked in its metadata
+ * first, so a large non-image file is not downloaded at all.
  */
 export async function showFile(client: DaluxClient, input: ShowFileInput): Promise<Json> {
   await requireBoxPro(client, input.projectId);
@@ -385,31 +341,23 @@ export async function showFile(client: DaluxClient, input: ShowFileInput): Promi
   if (metadata.deleted === true) throw new Error(FILE_DELETED_MESSAGE);
   const fileRevisionId = revisionOf(input, metadata);
   const path = `/2.0/projects/${encodePathParam(input.projectId, 'projectId')}/file_areas/${encodePathParam(input.fileAreaId, 'fileAreaId')}/files/${encodePathParam(input.fileId, 'fileId')}/revisions/${encodePathParam(fileRevisionId, 'fileRevisionId')}/content`;
-  const { bytes, contentType } = await client.getBinary(path, client.maxDownloadBytes);
+  const fileName = typeof metadata.fileName === 'string' ? metadata.fileName : null;
   const entry: ShownEntry = {
     attachmentId: input.fileId,
     kind: 'attachment',
-    fileName: typeof metadata.fileName === 'string' ? metadata.fileName : null,
+    fileName,
     created: null,
     shown: false,
-    sizeBytes: bytes.byteLength,
+    ...(typeof metadata.fileSize === 'number' ? { sizeBytes: metadata.fileSize } : {}),
   };
   const blocks: ShownBlock[] = [];
-  const budget: Budget = {
-    images: 1,
-    imageBytes: MAX_TOTAL_IMAGE_BYTES,
-    chars: Math.min(input.maxDocumentChars ?? DEFAULT_MAX_DOCUMENT_CHARS, MAX_DOCUMENT_CHARS_LIMIT),
-    pages: MAX_PDF_PAGES,
-    deadline: Date.now() + CALL_DEADLINE_MS,
-  };
-  const kind = sniffType(bytes);
-  if (kind === 'unknown' && TEXT_TYPE.test(contentType) && !client.redactor.matchesBytes(bytes)) {
-    const all = new TextDecoder().decode(bytes);
-    const shown = all.slice(0, budget.chars);
-    entry.shown = 'text';
-    if (shown.length < all.length) entry.textTruncated = true;
-    blocks.push({ type: 'text', text: `${entry.fileName ?? 'File'}\n${shown}` });
+  // Only an image is downloaded: a file whose name says otherwise is answered from its metadata.
+  if (!IMAGE_NAME.test(fileName ?? '')) {
+    entry.reason = 'not an image';
   } else {
+    const { bytes } = await client.getBinary(path, client.maxDownloadBytes);
+    entry.sizeBytes = bytes.byteLength;
+    const budget: Budget = { images: 1, imageBytes: MAX_TOTAL_IMAGE_BYTES, deadline: Date.now() + CALL_DEADLINE_MS };
     await showBytes(client, bytes, entry, 'File', blocks, budget, { maxEdge: input.maxEdge });
   }
   const { attachmentId: _id, kind: _kind, created: _created, ...file } = entry;
@@ -422,7 +370,7 @@ export async function showFile(client: DaluxClient, input: ShowFileInput): Promi
       ...file,
       ...(entry.shown
         ? {}
-        : { note: 'The file is not shown in the conversation. Use dalux_get_file_link to give the person a link to the file itself.' }),
+        : { note: 'The file is not shown in the conversation. Use dalux_get_file_link to give the person a link to the file itself, or dalux_download_file for a text file.' }),
     },
     blocks,
   );

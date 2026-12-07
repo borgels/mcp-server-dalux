@@ -8,10 +8,7 @@ Functional Source License, Version 1.1, ALv2 Future License
 Versions released before 0.5.0 were licensed under the Apache License,
 Version 2.0, and remain available under that license.
 
-The built package (dist/) includes, bundled into the worker that prepares
-images and reads PDFs, these libraries under their own licenses:
-- pdf.js (Mozilla Foundation), Apache License 2.0, through unpdf (MIT)
-- jpeg-js (Eugene Ware and contributors), BSD 3-Clause License
-- pngjs (pngjs contributors), MIT License
-Their license texts are in their packages (node_modules/unpdf, node_modules/jpeg-js,
-node_modules/pngjs) and their notices are kept at the end of the bundled worker.
+The built package (dist/) bundles jpeg-js (BSD 3-Clause; its decoder Apache
+License 2.0 and its encoder BSD 3-Clause, Adobe Systems) and pngjs (MIT) into
+the worker that decodes and scales images. Their copyright notices and license
+texts are in THIRD_PARTY_LICENSES.txt, which is part of the package.

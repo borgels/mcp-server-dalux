@@ -1,5 +1,5 @@
 // Showing photos and documents in the conversation (dalux_show_attachments, dalux_show_file): images as MCP image
-// content, scaled down and upright, PDFs as text, limits, the key check on the bytes, and that nothing but counts goes
+// content, scaled down and upright, PDFs listed by name and never read, limits, the key check on the bytes, and that nothing but counts goes
 // to the audit log. All data is made up.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import jpeg from 'jpeg-js';
@@ -10,7 +10,6 @@ import { DaluxClient } from '../src/dalux/client.js';
 import { createServer } from '../src/server.js';
 import { createDaluxGateway } from '../src/gateway.js';
 import { exifOrientation, jpegSize, orient, prepareImage, scaleDown, sniffType } from '../src/dalux/media.js';
-import { MAX_PDF_UNPACKED_BYTES, pdfRefusal, pdfText } from '../src/dalux/pdf.js';
 import { deflateSync, crc32 } from 'node:zlib';
 import { BASE } from './helpers.js';
 
@@ -285,55 +284,10 @@ describe('images', () => {
     }
   });
 
-  const limits = (chars: number, pages = 100) => ({ chars, pages, deadline: Date.now() + 30_000 });
-
-  it('reads the text of a PDF page by page and stops at the limit', async () => {
-    const whole = await pdfText(pdf, limits(10_000));
-    expect(whole && 'text' in whole ? whole.text : '').toContain('Railing on level 2 is loose');
-    expect(whole).toMatchObject({ pages: 1, pagesRead: 1, truncated: false });
-    const three = pdfOf(['First page', 'Second page', 'Third page']);
-    const cut = await pdfText(three, limits(15));
-    // The first page fills the limit, so the other two are never read.
-    expect(cut).toMatchObject({ pages: 3, pagesRead: 1, truncated: true });
-    expect(cut && 'text' in cut ? cut.text.length : 99).toBeLessThanOrEqual(15);
-    const fewPages = await pdfText(three, limits(10_000, 2));
-    expect(fewPages).toMatchObject({ pages: 3, pagesRead: 2, truncated: true });
-    expect(fewPages && 'text' in fewPages ? fewPages.text : '').not.toContain('Third page');
-    expect(await pdfText(Buffer.from('%PDF-broken'), limits(100))).toBeUndefined();
-  });
-
-  it('refuses a small PDF that unpacks to more than the limit before the reader sees it', async () => {
-    const packed = deflateSync(Buffer.alloc(MAX_PDF_UNPACKED_BYTES + 1024 * 1024));
-    const bomb = pdfOf('Harmless', { dictionary: '<< /Length LENGTH /Filter /FlateDecode >>', data: packed });
-    expect(bomb.length).toBeLessThan(200 * 1024);
-    expect(pdfRefusal(bomb)).toBe('too_large_unpacked');
-    expect(await pdfText(bomb, limits(10_000))).toEqual({ refused: 'too_large_unpacked' });
-    // Spread over many streams, the total counts.
-    const half = deflateSync(Buffer.alloc(MAX_PDF_UNPACKED_BYTES / 2 + 1024));
-    const two = Buffer.concat([
-      pdfOf('Harmless', { dictionary: '<< /Length LENGTH /Filter /FlateDecode >>', data: half }),
-      Buffer.from(`9 0 obj\n<< /Length ${half.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'),
-      half,
-      Buffer.from('\nendstream\nendobj\n', 'latin1'),
-    ]);
-    expect(pdfRefusal(two)).toBe('too_large_unpacked');
-    // A packed stream inside the limit is fine, and the text is read.
-    const fine = pdfOf('Harmless', { dictionary: '<< /Length LENGTH /Filter /FlateDecode >>', data: deflateSync(Buffer.alloc(1024)) });
-    expect(pdfRefusal(fine)).toBeUndefined();
-    expect(await pdfText(fine, limits(10_000))).toMatchObject({ text: expect.stringContaining('Harmless') });
-  });
-
-  it('refuses a PDF it cannot bound: LZW or run-length, a damaged stream, encryption', () => {
-    const withStream = (dictionary: string, data: Buffer) => pdfOf('x', { dictionary, data });
-    expect(pdfRefusal(withStream('<< /Length LENGTH /Filter /LZWDecode >>', Buffer.from('abc')))).toBe('unsupported_compression');
-    expect(pdfRefusal(withStream('<< /Length LENGTH /Filter [/RunLengthDecode] >>', Buffer.from('abc')))).toBe('unsupported_compression');
-    expect(pdfRefusal(withStream('<< /Length LENGTH /Filter /FlateDecode >>', Buffer.from('not deflate at all')))).toBe('damaged');
-    expect(pdfRefusal(Buffer.from(pdfOf('x').toString('latin1').replace('/Root 1 0 R', '/Root 1 0 R /Encrypt 9 0 R'), 'latin1'))).toBe('encrypted');
-  });
 });
 
 describe('dalux_show_attachments through the gateway', () => {
-  it('shows the photos of a form as images, the PDF as text, and lists the rest', async () => {
+  it('shows the photos of a form as images, and lists the PDF and the rest by name without reading them', async () => {
     const records: Array<Record<string, unknown>> = [];
     const { gw } = gatewayOf(formRoutes(), record => void records.push(record as Record<string, unknown>));
     const result = await gw.callTool('show_attachments', { projectId: PROJECT, formId: 'f1' });
@@ -341,43 +295,42 @@ describe('dalux_show_attachments through the gateway', () => {
     const data = result.structuredContent as {
       attachments: Array<{ attachmentId: string; shown: unknown; reason?: string; fieldName?: string; width?: number }>;
       shownImages: number;
-      shownDocuments: number;
       notShown: number;
     };
     expect(data.attachments.map(a => a.attachmentId)).toEqual(['att-1', 'att-2', 'att-3', 'att-4', 'location-1']);
-    expect(data.attachments.map(a => a.shown)).toEqual(['image', 'image', 'text', false, 'image']);
+    expect(data.attachments.map(a => a.shown)).toEqual(['image', 'image', false, false, 'image']);
+    expect(data.attachments[2]!.reason).toBe('not an image: open it in Dalux');
     expect(data.attachments[0]!.fieldName).toBe('Photos of the defect');
-    expect(data.attachments[3]!.reason).toMatch(/format not shown/);
-    expect([data.shownImages, data.shownDocuments, data.notShown]).toEqual([3, 1, 1]);
+    expect(data.attachments[3]!.reason).toBe('not an image: open it in Dalux');
+    expect([data.shownImages, data.notShown]).toEqual([3, 2]);
 
     // The data as JSON in the text holds no image bytes; the images come in `shown`, each behind a caption.
     expect(JSON.stringify(result.content)).not.toContain('/9j/');
     const shown = result.shown ?? [];
-    expect(shown.map(block => block.type)).toEqual(['text', 'image', 'text', 'image', 'text', 'text', 'image']);
+    expect(shown.map(block => block.type)).toEqual(['text', 'image', 'text', 'image', 'text', 'image']);
     expect(shown[0]).toMatchObject({ type: 'text' });
     expect((shown[0] as { text: string }).text).toContain('railing.jpg');
-    expect((shown[4] as { text: string }).text).toContain('Railing on level 2 is loose');
     const first = shown[1] as { data: string; mimeType: string };
     expect(first.mimeType).toBe('image/jpeg');
     expect(decodeShown(first.data).height).toBe(1568);
     // The PNG snapshot is small, so it stays a PNG (decoded and encoded again: the same pixels, no other chunks).
-    const last = shown[6] as { data: string; mimeType: string };
+    const last = shown[5] as { data: string; mimeType: string };
     expect(last.mimeType).toBe('image/png');
     expect(Buffer.from(last.data, 'base64').equals(snapshot)).toBe(true);
 
     // The audit log: counts and sizes, never a file name or content.
     const finish = records.find(record => record.action === 'finish')!;
-    expect(finish.details).toMatchObject({ shownImages: 3, shownDocuments: 1, notShown: 1 });
+    expect(finish.details).toMatchObject({ shownImages: 3, notShown: 2 });
     expect(JSON.stringify(records)).not.toMatch(/railing|close-up|report\.pdf|Railing on level/);
   });
 
   it('stops at maxImages and says how to get the rest', async () => {
     const { gw, fetchImpl } = gatewayOf(formRoutes());
-    const result = await gw.callTool('show_attachments', { projectId: PROJECT, formId: 'f1', maxImages: 1, includeDocuments: false });
+    const result = await gw.callTool('show_attachments', { projectId: PROJECT, formId: 'f1', maxImages: 1 });
     const data = result.structuredContent as { attachments: Array<{ shown: unknown; reason?: string }>; note: string };
     expect(data.attachments.map(a => a.shown)).toEqual(['image', false, false, false, false]);
     expect(data.attachments[1]!.reason).toBe('image limit reached');
-    expect(data.attachments[2]!.reason).toBe('documents not asked for');
+    expect(data.attachments[2]!.reason).toBe('not an image: open it in Dalux');
     expect(data.note).toMatch(/attachmentIds/);
     // A photo over the limit is not downloaded at all.
     const fetched = fetchImpl.mock.calls.map(call => String(call[0]));
@@ -452,11 +405,12 @@ describe('dalux_show_file through the gateway', () => {
   const content = `${BASE}/2.0/projects/${PROJECT}/file_areas/fa1/files/x1/revisions/r1/content`;
   const metadata = (fileName: string) => ({ json: { data: { fileId: 'x1', fileRevisionId: 'r1', fileName, fileSize: 1000 } } });
 
-  it('shows a PDF as its text', async () => {
-    const { gw } = gatewayOf({ [fileBase]: metadata('description.pdf'), [content]: { bytes: pdf, contentType: 'application/pdf' } });
+  it('does not download a PDF, and gives its name and size for a link', async () => {
+    const { gw, fetchImpl } = gatewayOf({ [fileBase]: metadata('description.pdf'), [content]: { bytes: pdf, contentType: 'application/pdf' } });
     const result = await gw.callTool('show_file', area);
-    expect(result.structuredContent).toMatchObject({ fileRevisionId: 'r1', fileName: 'description.pdf', shown: 'text', pages: 1 });
-    expect((result.shown ?? [])[0]).toMatchObject({ type: 'text', text: expect.stringContaining('Railing on level 2 is loose') });
+    expect(result.structuredContent).toMatchObject({ fileRevisionId: 'r1', fileName: 'description.pdf', sizeBytes: 1000, shown: false, note: expect.stringContaining('dalux_get_file_link') });
+    expect(result.shown).toEqual([]);
+    expect(fetchImpl.mock.calls.map(call => String(call[0])).some(url => url.includes('/content'))).toBe(false);
   });
 
   it('shows an image as an image', async () => {

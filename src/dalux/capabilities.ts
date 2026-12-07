@@ -346,7 +346,7 @@ export const DALUX_CAPABILITIES: DaluxCapability[] = [
     id: 'dalux_show_attachments',
     title: 'Show Photos and Attachments (Dalux Field)',
     description:
-      'Show the photos and attachments on one task/defect (taskId) or one form/checklist (formId) in the conversation: photos as images (scaled down, without metadata, up to maxImages per answer), drawing snapshots of the location, and the text of PDFs. Lists every attachment and why one is not shown. Dalux Field alone is enough.',
+      'Show the photos and attachments on one task/defect (taskId) or one form/checklist (formId) in the conversation: photos as images (scaled down, without metadata, up to maxImages per answer) and drawing snapshots of the location. PDFs and other documents are listed by name, to be opened in Dalux. Lists every attachment and why one is not shown. Dalux Field alone is enough.',
     risk: 'read',
     examples: [
       { projectId: '100000000000000001', taskId: '5001' },
@@ -366,12 +366,12 @@ export const DALUX_CAPABILITIES: DaluxCapability[] = [
     id: 'dalux_show_file',
     title: 'Show File (Dalux Box)',
     description:
-      'Show one Box file revision in the conversation: an image as an image (scaled down), a PDF or text file as its text. Scanned PDFs, drawings without text and other formats are not shown; give a link with dalux_get_file_link instead.',
+      'Show one Box file revision in the conversation when it is an image (scaled down). Other files are not read: give a link with dalux_get_file_link instead.',
     risk: 'read',
     examples: [{ projectId: '100000000000000001', fileAreaId: '42', fileId: '99' }],
     identifierFormats: ['projectId, fileAreaId, fileId, fileRevisionId (optional) — from dalux_list_files'],
     safetyNotes: ['Check fileSize in dalux_list_files first; large files are refused at the download limit.'],
-    keywords: ['vis', 'show', 'læs', 'read', 'pdf', 'tegning', 'drawing', 'beskrivelse', 'document', 'billede', 'image', 'fil', 'file'],
+    keywords: ['vis', 'show', 'billede', 'image', 'foto', 'photo', 'tegning', 'drawing', 'fil', 'file'],
   },
   {
     id: 'dalux_list_companies',

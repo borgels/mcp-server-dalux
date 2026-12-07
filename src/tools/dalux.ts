@@ -79,9 +79,7 @@ import { actFor, adminRefusal, ownAmong, projectsOfPerson, withActingUser, withD
 import { DaluxRefusalError } from '../dalux/refusal.js';
 import type { ActAs } from '../act-as.js';
 import {
-  DEFAULT_MAX_DOCUMENT_CHARS,
   DEFAULT_MAX_IMAGES,
-  MAX_DOCUMENT_CHARS_LIMIT,
   MAX_IMAGES_LIMIT,
   showAttachments,
   showFile,
@@ -97,7 +95,6 @@ function shownAuditDetails(result: unknown): Record<string, number> {
   const blocks = shownContentOf(result) ?? [];
   return {
     shownImages: entries.filter(entry => entry.shown === 'image').length,
-    shownDocuments: entries.filter(entry => entry.shown === 'text').length,
     notShown: entries.filter(entry => !entry.shown).length,
     sizeBytes: entries.reduce((sum, entry) => sum + (typeof entry.sizeBytes === 'number' ? entry.sizeBytes : 0), 0),
     imageBytes: blocks.reduce((sum, block) => sum + (block.type === 'image' ? Math.floor((block.data.length * 3) / 4) : 0), 0),
@@ -990,7 +987,7 @@ export const DALUX_TOOLS: DaluxToolDefinition[] = [
     name: 'dalux_show_attachments',
     title: 'Show Photos and Attachments (Dalux Field)',
     description:
-      'Show the photos and attachments on one task, defect (mangel), safety issue or approval (taskId), or on one form or checklist (formId), in the conversation, so you can look at and describe them. Photos (JPEG/PNG) come back as images, scaled down (long edge maxEdge, default 1568 px) and without their metadata, up to maxImages per answer (default 5, max 10); drawing snapshots of the location come too. PDFs come back as their text (includeDocuments, default true). The answer lists every attachment with its attachmentId, file name, field and date, and why one is not shown (image limit, format); pass attachmentIds to show those in another call. For the photos of an inspection or test plan registration, use the registration’s formId. Works with Dalux Field alone (no Box Pro needed).',
+      'Show the photos and attachments on one task, defect (mangel), safety issue or approval (taskId), or on one form or checklist (formId), in the conversation, so you can look at and describe them. Photos (JPEG/PNG) come back as images, scaled down (long edge maxEdge, default 1568 px) and without their metadata, up to maxImages per answer (default 5, max 10); drawing snapshots of the location come too. PDFs and other documents are not read: they are listed by name, to be opened in Dalux. The answer lists every attachment with its attachmentId, file name, field and date, and why one is not shown (image limit, not an image); pass attachmentIds to show the remaining images in another call. For the photos of an inspection or test plan registration, use the registration’s formId. Works with Dalux Field alone (no Box Pro needed).',
     inputShape: {
       projectId: projectIdSchema,
       taskId: idSchema.optional().describe('The task (defect, safety issue, approval …). Give taskId or formId.'),
@@ -1015,14 +1012,6 @@ export const DALUX_TOOLS: DaluxToolDefinition[] = [
         .max(MAX_MAX_EDGE)
         .optional()
         .describe(`Longest edge of a shown image in pixels (default ${DEFAULT_MAX_EDGE}).`),
-      includeDocuments: z.boolean().optional().describe('Include the text of PDF attachments (default true).'),
-      maxDocumentChars: z
-        .number()
-        .int()
-        .min(1000)
-        .max(MAX_DOCUMENT_CHARS_LIMIT)
-        .optional()
-        .describe(`Most characters of document text in this answer (default ${DEFAULT_MAX_DOCUMENT_CHARS}).`),
     },
     annotations: READ_TOOL_ANNOTATIONS,
     returnsDaluxContent: true,
@@ -1041,7 +1030,7 @@ export const DALUX_TOOLS: DaluxToolDefinition[] = [
     name: 'dalux_show_file',
     title: 'Show File (Dalux Box)',
     description:
-      'Show one Box file revision in the conversation, so you can look at or read it: an image (JPEG/PNG) comes back as an image, scaled down (long edge maxEdge, default 1568 px); a PDF or text file as its text (at most maxDocumentChars). A PDF without text (a scanned page or a drawing) and other formats (models, DWG, Office files) are not shown; then give the person a link with dalux_get_file_link. fileRevisionId defaults to the current revision. Check fileSize in dalux_list_files first: files above the server’s download limit (25 MB unless the operator changed it) are refused.',
+      'Show one Box file revision in the conversation when it is an image (JPEG/PNG), so you can look at it: it comes back as an image, scaled down (long edge maxEdge, default 1568 px). Other files (PDFs, models, DWG, Office files) are not read or downloaded: the answer gives their name and size, and you give the person a link with dalux_get_file_link (or read a text file with dalux_download_file). fileRevisionId defaults to the current revision.',
     inputShape: {
       projectId: projectIdSchema,
       fileAreaId: idSchema,
@@ -1054,13 +1043,6 @@ export const DALUX_TOOLS: DaluxToolDefinition[] = [
         .max(MAX_MAX_EDGE)
         .optional()
         .describe(`Longest edge of a shown image in pixels (default ${DEFAULT_MAX_EDGE}).`),
-      maxDocumentChars: z
-        .number()
-        .int()
-        .min(1000)
-        .max(MAX_DOCUMENT_CHARS_LIMIT)
-        .optional()
-        .describe(`Most characters of text (default ${DEFAULT_MAX_DOCUMENT_CHARS}).`),
     },
     annotations: READ_TOOL_ANNOTATIONS,
     returnsDaluxContent: true,

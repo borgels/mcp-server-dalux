@@ -2,34 +2,29 @@
 
 ## 0.10.0
 
-- **Photos and documents in the conversation** (#95): `show_attachments`
-  shows the photos and attachments on one task or defect (`taskId`) or one
-  form or checklist (`formId`, also a plan registration's form) as MCP
-  `image` content, so the AI can look at them and the person sees them:
-  upright from the EXIF orientation, scaled to `maxEdge` (default 1568 px),
-  without metadata (a PNG is decoded and encoded again too, so no text, Exif
-  or XMP chunk goes on), at most `maxImages` (default 5, max 10) and 4 MB per
-  answer, and at most 24 megapixels (refused as too large from the header), each behind a caption with its `attachmentId`. Drawing snapshots of
-  the location come too. PDFs come as their text (`includeDocuments`,
-  `maxDocumentChars`); other formats are listed with a reason. Dalux Field
-  alone is enough (form and task attachments do not need Box Pro).
-- Files from callers are worked on in a worker thread, one at a time per
-  process, as every caller's files share the process: `resourceLimits` on
-  its heap, a watch on the process's resident memory (terminated at +640 MB,
-  since the decoders' buffers live outside the heap) and the time limit
-  (20 s per PDF, 10 s per image, and the call's deadline). Neither memory nor
-  the event loop of the process is held by a crafted file. In the worker,
-  PDFs first pass a cheap filter that unpacks every compressed stream against
-  a 64 MB ceiling in total (streams bounded by `/Length`, also indirect;
-  `#` escapes in names decoded; an indirect `/Filter` looked up; every Flate
-  stage of a chain counted; unknown length, LZW, run-length, ASCII filters,
-  Crypt and encryption refused with the reason), then the text page by page
-  up to the character limit and at most 100 pages per answer. The worker is
-  bundled with its libraries into the package's code and started from a
-  data: URL, so it needs no file of its own at run time, also when a host
-  bundles this package (`tsup.config.ts`, NOTICE lists the bundled licenses).
-- `show_file` shows one Box file revision: an image as `image` content, a PDF
-  or text file as its text; other formats point to `get_file_link`.
+- **Photos in the conversation** (#95): `show_attachments` shows the photos
+  on one task or defect (`taskId`) or one form or checklist (`formId`, also a
+  plan registration's form) as MCP `image` content, so the AI can look at
+  them and the person sees them: upright from the EXIF orientation, scaled to
+  `maxEdge` (default 1568 px), without metadata (a PNG is decoded and encoded
+  again too, so no text, Exif or XMP chunk goes on), at most `maxImages`
+  (default 5, max 10) and 4 MB per answer, and at most 24 megapixels (refused
+  as too large from the header), each behind a caption with its
+  `attachmentId`. Drawing snapshots of the location come too. PDFs and other
+  documents are listed by name and not downloaded. Dalux Field alone is
+  enough (form and task attachments do not need Box Pro).
+- `show_file` shows one Box file revision when it is an image; other files are
+  not downloaded, and the answer gives name and size and points to
+  `get_file_link`. Reading a PDF's text is left for a later version (#97).
+- Images are decoded and scaled in a worker thread, one at a time per
+  process: `resourceLimits` on its heap, an absolute ceiling on the process's
+  resident memory (the memory when the queue was last empty plus 640 MB; new
+  images refused above it, a running one stopped when it passes it), 10 s per
+  image and the call's deadline, the next image only after the previous
+  worker has exited, and at most 24 waiting. The worker is bundled into the
+  package's code and started from a `data:` URL (no file of its own at run
+  time, also when a host bundles the package), with Node's built-in modules
+  only and an empty environment.
 - Nothing is kept: each file is fetched, prepared in memory and let go; the
   whole API key in a file's bytes withholds it. Audit gets counts and sizes
   only.
@@ -37,7 +32,8 @@
   `shown` (text and image, in order), apart from `content`, so hosts that
   read text only are unaffected. Image data is not redacted or changed; text
   in `shown` is.
-- New dependencies, all pure JavaScript: `jpeg-js`, `pngjs`, `unpdf`.
+- New dependencies, pure JavaScript and bundled into the worker: `jpeg-js`
+  and `pngjs`. Their license texts are in THIRD_PARTY_LICENSES.txt (NOTICE).
 - Key admission also refuses a key that shares a piece with zod's own words
   in an invalid-input answer ("received undefined").
 
