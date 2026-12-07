@@ -22,6 +22,8 @@ import { FALLBACK_FILE_NAME, openFile as openDaluxFile, type FileLinks, type Ope
 import { isExactProjectId } from './dalux/project-ref.js';
 import { shownContentOf } from './dalux/show.js';
 import { defaultExportDir, getExportConfig } from './export/config.js';
+import type { ExportLinkRequest, ExportLinks } from './export/links.js';
+import { openQualityPlanExport, type OpenedExport } from './export/stream.js';
 import {
   DALUX_TOOLS,
   auditRejectedCall,
@@ -167,6 +169,16 @@ export interface DaluxGatewayOptions extends Omit<DaluxClientOptions, 'apiKey' |
    */
   exportDelivery?: ExportDelivery;
   /**
+   * Export without storage (export_quality_plans). When given, the tool
+   * builds no archive: it checks the project and the filters and calls this
+   * hook with the export's parameters only (ExportLinkRequest); the hook
+   * returns the host's own short-lived https link and when it expires. When
+   * the link is opened, the host calls `openExport` with the same
+   * parameters, and the archive is built from Dalux as a stream while it is
+   * sent: nothing is written to disk. Goes before `exportDelivery`.
+   */
+  exportLinks?: ExportLinks;
+  /**
    * Short-lived file links (get_file_link). Called with the ids of a file
    * revision that Dalux has just confirmed (it exists, it is not deleted,
    * the project has Box Pro); returns the host's own https link and when it
@@ -177,7 +189,7 @@ export interface DaluxGatewayOptions extends Omit<DaluxClientOptions, 'apiKey' |
   /**
    * Instance policy from the host. When given, the instance reads no policy
    * or audit variables from the environment (see DaluxInstancePolicy), and an
-   * export needs `exportDelivery`. A host serving several tenants should
+   * export needs `exportLinks` or `exportDelivery`. A host serving several tenants should
    * always pass it.
    */
   policy?: DaluxInstancePolicy;
@@ -185,6 +197,20 @@ export interface DaluxGatewayOptions extends Omit<DaluxClientOptions, 'apiKey' |
 
 export type { ExportDelivery, ExportDeliveryResult, ExportFile } from './export/delivery.js';
 export type { FileLinkRequest, FileLinkResult, FileLinks } from './dalux/file-links.js';
+export type { ExportLinkRequest, ExportLinkResult, ExportLinks } from './export/links.js';
+
+/** The export to open: the parameters a host got in its exportLinks hook, as they were given. */
+export type GatewayExportRequest = ExportLinkRequest;
+
+/**
+ * An opened export, or the error result that stopped it before the first byte. `body` is the ZIP archive, built while
+ * it is read (no Content-Length is known); it errors with a fixed text of ours when the export fails after its first
+ * byte, so the person sees a failed download rather than an archive that looks complete. Cancelling `body` stops the
+ * export. `fileName` is built from ids only.
+ */
+export type GatewayOpenedExport =
+  | { ok: true; body: ReadableStream<Uint8Array>; fileName: string; contentType: 'application/zip' }
+  | { ok: false; result: GatewayToolResult };
 
 /** The file to open: the ids a host got in its fileLinks hook. projectId must be the internal id. */
 export interface GatewayFileRequest {
@@ -339,7 +365,7 @@ export function createDaluxGateway(options: DaluxGatewayOptions) {
 
 function buildDaluxGateway(options: DaluxGatewayOptions, apiKey: string) {
   const baseUrl = requiredCredential(options, 'baseUrl');
-  const { exportDelivery, fileLinks, policy: hostPolicy, ...clientOptions } = options;
+  const { exportDelivery, exportLinks, fileLinks, policy: hostPolicy, ...clientOptions } = options;
   const policy = hostPolicy === undefined ? undefined : resolveInstancePolicy(hostPolicy);
   if (policy === undefined) {
     validatePolicyConfig();
@@ -367,6 +393,9 @@ function buildDaluxGateway(options: DaluxGatewayOptions, apiKey: string) {
   }
   if (fileLinks) {
     runtime.fileLinks = fileLinks;
+  }
+  if (exportLinks) {
+    runtime.exportLinks = exportLinks;
   }
   // Every call in a scope of its own, with or without a host policy: a call made from inside another
   // instance's call (its audit sink, its fetch or its export hook) never runs under that instance's
@@ -433,19 +462,58 @@ function buildDaluxGateway(options: DaluxGatewayOptions, apiKey: string) {
       if (person.invalid) return Promise.resolve({ ok: false, result: actAsRefusedResult('invalid') });
       return underPolicy(() => openFileCall(file, context), person.actAs);
     },
+    /**
+     * Open an export as a stream, for a link made through exportLinks.
+     * Checked and audited as a call of export_quality_plans: the tool must be
+     * enabled, the project allowed by the instance policy and, with actAs,
+     * one of the person's projects. The lists are read and the index is
+     * built before this resolves (an error then is an error result, redacted
+     * and in the same form as callTool's); the photos are fetched one at a
+     * time while `body` is read. Nothing is written to disk.
+     */
+    openExport(request: GatewayExportRequest, context?: GatewayCallContext): Promise<GatewayOpenedExport> {
+      const person = personOf(context);
+      if (person.invalid) return Promise.resolve({ ok: false, result: actAsRefusedResult('invalid') });
+      return underPolicy(() => openExportCall(request, context), person.actAs);
+    },
   };
 
-  async function openFileCall(file: GatewayFileRequest, context: GatewayCallContext | undefined): Promise<GatewayOpenedFile> {
-    const refused = (result: GatewayToolResult): GatewayOpenedFile => {
-      try {
-        const final = withFailureInForm(
-          JSON.parse(JSON.stringify(redactDeep(redactDeep(result, redactor), redactor))) as GatewayToolResult,
+  /** An error result in final form: redacted, its metadata in form, and the sink check last. */
+  function refusedResult(result: GatewayToolResult): { ok: false; result: GatewayToolResult } {
+    try {
+      const final = withFailureInForm(
+        JSON.parse(JSON.stringify(redactDeep(redactDeep(result, redactor), redactor))) as GatewayToolResult,
+      );
+      return { ok: false, result: leaksSecret(final, redactor) ? withheldResult() : final };
+    } catch {
+      return { ok: false, result: withheldResult() };
+    }
+  }
+
+  async function openExportCall(request: GatewayExportRequest, context: GatewayCallContext | undefined): Promise<GatewayOpenedExport> {
+    try {
+      const tool = findDaluxTool('dalux_export_quality_plans');
+      if (!tool) return refusedResult(errorResult('export_quality_plans is not available.'));
+      const { export: what, ...input } = (request && typeof request === 'object' ? request : {}) as Partial<GatewayExportRequest>;
+      const parsed = what === 'quality_plans' ? tool.inputSchema.safeParse(input) : undefined;
+      const data = parsed?.success ? (parsed.data as Record<string, unknown>) : undefined;
+      if (!data || typeof data.projectId !== 'string' || !isExactProjectId(data.projectId)) {
+        await auditRejectedCall(tool.name, input, 'invalid input', context);
+        return refusedResult(
+          errorResult('Invalid input for openExport: the parameters given to exportLinks are required, with projectId as the internal id.'),
         );
-        return { ok: false, result: leaksSecret(final, redactor) ? withheldResult() : final };
-      } catch {
-        return { ok: false, result: withheldResult() };
       }
-    };
+      const opened = (await executeDaluxTool(tool, client, data, context ?? undefined, runtime, (c, i) =>
+        openQualityPlanExport(c, i as never),
+      )) as OpenedExport;
+      return { ok: true, body: opened.body, fileName: opened.fileName, contentType: 'application/zip' };
+    } catch (error) {
+      return refusedResult(errorFor(error, redactor));
+    }
+  }
+
+  async function openFileCall(file: GatewayFileRequest, context: GatewayCallContext | undefined): Promise<GatewayOpenedFile> {
+    const refused = refusedResult;
     try {
       const tool = findDaluxTool('dalux_get_file_link');
       if (!tool) return refused(errorResult('get_file_link is not available.'));

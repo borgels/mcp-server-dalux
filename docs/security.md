@@ -64,7 +64,8 @@ form, and one that fails the check is replaced by a fixed fallback. A tool
 result as a whole (outer fields such as `isError` included), a streamed or
 downloaded file, every entry path, the archive name and every finished file
 of an export archive (a file that holds the key is left out, with the fixed
-note `withheld.txt`) must not hold the whole key in any of its forms; the
+note `withheld.txt`), and every byte of a streamed export archive, checked
+together with the bytes before it, must not hold the whole key in any of its forms; the
 tool list, audit records, stderr lines and construction errors must not hold
 a piece of 6 characters of the key (or of one of its encoded forms). Pieces
 are looked for only there, never in what goes back to the caller
