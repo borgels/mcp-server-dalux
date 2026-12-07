@@ -29,6 +29,7 @@ import {
   ProjectRefError,
   resolveProjectRef,
   type ProjectRefResolution,
+  type ProjectSummary,
 } from '../dalux/project-ref.js';
 import {
   createProject,
@@ -67,7 +68,7 @@ import { EXPORT_PATH_REFUSED } from '../fallbacks.js';
 import { exportWorkspace } from '../export/workspace.js';
 import { exportQualityPlans, parseSince } from '../export/quality-plans.js';
 import { formOverview, MAX_OVERVIEW_ROWS, qualityOverview, TASK_USAGES, taskOverview } from '../dalux/overviews.js';
-import { actFor, adminRefusal, projectsOfPerson, withActingUser, withDefaultAdmin } from '../dalux/act-for.js';
+import { actFor, adminRefusal, ownAmong, projectsOfPerson, withActingUser, withDefaultAdmin } from '../dalux/act-for.js';
 import { DaluxRefusalError } from '../dalux/refusal.js';
 import type { ActAs } from '../act-as.js';
 
@@ -1103,7 +1104,11 @@ export async function executeDaluxTool(
     !isExactProjectId(input.projectId)
   ) {
     try {
-      resolved = await resolveProjectRef(client, input.projectId, { exactOnly: !tool.annotations.readOnlyHint });
+      resolved = await resolveProjectRef(client, input.projectId, {
+        exactOnly: !tool.annotations.readOnlyHint,
+        // A person held to their projects: a number or name is resolved among their projects only.
+        ...(heldToOwnProjects() ? { among: (candidates: ProjectSummary[]) => ownAmong(client, candidates) } : {}),
+      });
       if (resolved.matchedBy !== 'id') {
         input = { ...input, projectId: resolved.projectId };
       }

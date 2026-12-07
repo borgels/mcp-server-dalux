@@ -65,6 +65,12 @@ export interface ProjectRefResolution {
 export interface ResolveOptions {
   /** Accept only an exact project id (write tools). */
   exactOnly?: boolean;
+  /**
+   * Resolve only among these projects: given the projects whose id, number or name matches, returns those that may
+   * be meant (for a person held to their projects, the ones they are a user on). The others are not candidates, so
+   * a project of the person's is found even when a project they are not on has the same name or number.
+   */
+  among?: (candidates: ProjectSummary[]) => Promise<ProjectSummary[]>;
 }
 
 export class ProjectRefError extends Error {
@@ -203,6 +209,12 @@ export async function resolveProjectRef(
     if (project.projectId === ref) add(project, 'id');
     if (project.number !== undefined && normalise(project.number) === key) add(project, 'number');
     if (project.projectName !== undefined && normalise(project.projectName) === key) add(project, 'name');
+  }
+  if (options.among && matches.size > 0) {
+    const kept = new Set((await options.among([...matches.values()].map(m => m.project))).map(p => p.projectId));
+    for (const id of [...matches.keys()]) {
+      if (!kept.has(id)) matches.delete(id);
+    }
   }
 
   if (matches.size > 1) {

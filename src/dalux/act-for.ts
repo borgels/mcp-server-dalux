@@ -81,6 +81,11 @@ export async function actFor(
   }
   const own = heldToOwnProjects();
   const project = projectOfCall(input);
+  // A pageLink continues one project's list: one into another project than the one named is never followed.
+  const linked = typeof input.pageLink === 'string' ? projectIdInLink(input.pageLink) : undefined;
+  if (own && project !== undefined && linked !== undefined && linked !== project) {
+    throw new DaluxRefusalError('project_not_allowed');
+  }
   let actingUserId: string | undefined;
   if (project !== undefined && (own || MINE_TOOLS.has(toolName) || usesMe(input))) {
     try {
@@ -101,6 +106,14 @@ export async function actFor(
     return { input: filled, actingUserId };
   }
   return { input, ...(actingUserId === undefined ? {} : { actingUserId }) };
+}
+
+/** Of the projects a number or name matches, the ones the person is a user on (the others are not candidates). */
+export async function ownAmong<T extends { projectId: string }>(client: DaluxClient, candidates: T[]): Promise<T[]> {
+  const actAs = currentActAs();
+  if (!actAs) return candidates;
+  const mine = await personProjects(client, candidates.map(candidate => candidate.projectId), actAs.email);
+  return candidates.filter(candidate => mine.projects.has(candidate.projectId));
 }
 
 /** The person's own user id on an object answer, never over a field Dalux returned. */

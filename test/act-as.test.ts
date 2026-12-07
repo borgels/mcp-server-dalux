@@ -9,6 +9,7 @@ const P1 = '100000000000000001';
 const P2 = '100000000000000002';
 const P3 = '100000000000000003';
 const P4 = '100000000000000004';
+const P5 = '100000000000000005';
 const EMAIL = 'sara.jensen@example.test';
 const SAMPLE_CREDENTIAL = ['actas', 'Qz7pX2vK9mWb'].join('-');
 
@@ -30,7 +31,8 @@ function daluxStub() {
     const path = url.pathname.slice(new URL(BASE).pathname.length);
     calls.push({ method: init?.method ?? 'GET', path, query: url.search });
     if (path === '/5.1/projects') {
-      return json({ items: [project(P1, 'Havnegade'), project(P2, 'Skolevej'), project(P3, 'Kirkebakken'), project(P4, 'Engvej', 'light')], metadata: { totalItems: 4 } });
+      // P5 has the same name as P1, and the person is not on it.
+      return json({ items: [project(P1, 'Havnegade'), project(P2, 'Skolevej'), project(P3, 'Kirkebakken'), project(P4, 'Engvej', 'light'), project(P5, 'Havnegade')], metadata: { totalItems: 5 } });
     }
     const one = /^\/5\.0\/projects\/(\d+)$/.exec(path);
     if (one && (init?.method ?? 'GET') === 'GET') {
@@ -45,6 +47,7 @@ function daluxStub() {
     }
     if (path === `/1.2/projects/${P3}/users`) return json({ message: 'down' }, 500);
     if (path === `/1.2/projects/${P4}/users`) return json({ items: [{ data: { userId: 'u-sara4', email: EMAIL, userType: 'end_user' } }] });
+    if (path === `/1.2/projects/${P5}/users`) return json({ items: [{ data: { userId: 'u-ole5', email: 'ole@example.test', userType: 'end_user' } }] });
     if (/\/tasks\/t1$/.test(path)) return json({ data: { taskId: 't1', subject: 'Revne', createdBy: { userId: 'u-sara' } } });
     if (/^\/5\.2\/projects\/\d+\/tasks$/.test(path)) {
       return json({ items: [{ data: { taskId: 't1', usage: 'Task', createdBy: { userId: 'u-sara' } } }, { data: { taskId: 't2', usage: 'Task', createdBy: { userId: 'u-other' } } }] });
@@ -106,6 +109,27 @@ describe('actAs: the person’s own projects', () => {
     expect(data(own).resolvedProject.projectId).toBe(P1);
   });
 
+  it('resolves a name among the person’s projects only, also when a project they are not on has the same name', async () => {
+    const { gw } = gatewayWith();
+    const result = await gw.callTool('get_project', { projectId: 'havnegade' }, person);
+    expect(result.isError).toBeUndefined();
+    expect(data(result).resolvedProject.projectId).toBe(P1);
+    // Without a person the same name is two projects.
+    const keyWide = await gatewayWith().gw.callTool('get_project', { projectId: 'Havnegade' });
+    expect(keyWide.isError).toBe(true);
+    expect(keyWide.content[0]!.text).toContain('matches 2 projects');
+  });
+
+  it('follows a pageLink only into the project named, and only the person’s', async () => {
+    const { gw } = gatewayWith();
+    const own = await gw.callTool('list_tasks', { projectId: P1, pageLink: `${BASE}/5.2/projects/${P1}/tasks?bookmark=b2` }, person);
+    expect(own.isError).toBeUndefined();
+    const other = await gw.callTool('list_tasks', { projectId: P1, pageLink: `${BASE}/5.2/projects/${P2}/tasks?bookmark=b2` }, person);
+    expect(other).toMatchObject({ isError: true, refused: 'project_not_allowed' });
+    const notMine = await gw.callTool('list_tasks', { projectId: P2, pageLink: `${BASE}/5.2/projects/${P2}/tasks?bookmark=b2` }, person);
+    expect(notMine).toMatchObject({ isError: true, refused: 'project_not_allowed' });
+  });
+
   it('refuses when the users of the project cannot be read', async () => {
     const { gw } = gatewayWith();
     expect(await gw.callTool('get_project', { projectId: P3 }, person)).toMatchObject({ refused: 'membership_unreadable' });
@@ -128,7 +152,7 @@ describe('actAs: the person’s own projects', () => {
   it('runs without actAs as before: every project the key sees', async () => {
     const { gw } = gatewayWith();
     const result = await gw.callTool('list_projects', {});
-    expect(data(result).items).toHaveLength(4);
+    expect(data(result).items).toHaveLength(5);
   });
 });
 
