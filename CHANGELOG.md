@@ -24,8 +24,10 @@
   failure after the first byte ends the stream with a fixed text, so the
   person sees a failed download rather than an archive that looks complete.
   Cancelling the stream aborts the download in flight, fetches nothing more
-  and frees the export slot; a stream nobody reads is stopped after twice
-  `DALUX_EXPORT_TIMEOUT_MS`.
+  and frees the export slot, also while a download waits to be retried; a
+  stream still open after twice `DALUX_EXPORT_TIMEOUT_MS` is stopped, also
+  when its reader is still reading slowly. The audit `finish` record is
+  written when the export is opened, so the stream's outcome is not audited.
 - `exportLinks` goes before `exportDelivery`. The disk-based deliveries
   (stdio, `DALUX_PUBLIC_BASE_URL` links, `exportDelivery`,
   `DALUX_EXPORT_DELIVERY=file`) are unchanged.

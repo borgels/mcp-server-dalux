@@ -4,30 +4,40 @@ import { inflateRawSync } from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const fsCalls: string[] = [];
-const WRITERS_ASYNC = ['writeFile', 'appendFile', 'open', 'mkdir', 'mkdtemp', 'rename', 'copyFile', 'cp', 'rm', 'unlink'];
-const WRITERS_SYNC = ['writeFileSync', 'appendFileSync', 'openSync', 'mkdirSync', 'mkdtempSync', 'renameSync', 'createWriteStream', 'copyFileSync'];
 
-function spied<T extends Record<string, unknown>>(actual: T, names: string[], prefix: string): T {
-  const copy: Record<string, unknown> = { ...actual };
-  for (const name of names) {
+/**
+ * Every function of a module, wrapped so that each call is recorded (constructors such as WriteStream too): the
+ * callback API, the *Sync functions, streams and the promise API alike. Nothing is left out by name.
+ */
+function spied(actual: Record<string, unknown>, prefix: string): Record<string, unknown> {
+  const copy: Record<string, unknown> = {};
+  for (const name of Object.keys(actual)) {
     const original = actual[name];
-    if (typeof original !== 'function') continue;
-    copy[name] = (...args: unknown[]) => {
+    if (name === 'promises' && original && typeof original === 'object') {
+      copy[name] = spied(original as Record<string, unknown>, `${prefix}promises.`);
+      continue;
+    }
+    if (typeof original !== 'function') {
+      copy[name] = original;
+      continue;
+    }
+    const fn = original as (...args: unknown[]) => unknown;
+    const wrapper = function (this: unknown, ...args: unknown[]) {
       fsCalls.push(`${prefix}${name}`);
-      return (original as (...a: unknown[]) => unknown)(...args);
+      return new.target ? Reflect.construct(fn, args, new.target) : fn.apply(this, args);
     };
+    Object.defineProperties(wrapper, Object.getOwnPropertyDescriptors(fn));
+    copy[name] = wrapper;
   }
-  return copy as T;
+  return copy;
 }
 
 vi.mock('node:fs/promises', async importOriginal => {
-  const actual = await importOriginal<Record<string, unknown>>();
-  const mocked = spied(actual, WRITERS_ASYNC, 'fs/promises.');
+  const mocked = spied(await importOriginal<Record<string, unknown>>(), 'fs/promises.');
   return { ...mocked, default: mocked };
 });
 vi.mock('node:fs', async importOriginal => {
-  const actual = await importOriginal<Record<string, unknown>>();
-  const mocked = spied(actual, WRITERS_SYNC, 'fs.');
+  const mocked = spied(await importOriginal<Record<string, unknown>>(), 'fs.');
   return { ...mocked, default: mocked };
 });
 
@@ -205,6 +215,20 @@ const json = (entries: ZipEntry[], name: string) => JSON.parse(entries.find(entr
 const fetched = (fetchImpl: ReturnType<typeof fakeFetch>) => fetchImpl.mock.calls.map(call => String(call[0]));
 
 // ---------------------------------------------------------------------------
+
+describe('the fs spy', () => {
+  it('records calls of every kind: callback, sync, stream and promise API, also through fs.promises', async () => {
+    const fs = await import('node:fs');
+    const fsPromises = await import('node:fs/promises');
+    fsCalls.length = 0;
+    fs.existsSync('.');
+    fs.stat('.', () => undefined);
+    await fs.promises.stat('.');
+    await fsPromises.stat('.');
+    expect(fsCalls).toEqual(['fs.existsSync', 'fs.stat', 'fs.promises.stat', 'fs/promises.stat']);
+    expect(typeof fs.WriteStream).toBe('function');
+  });
+});
 
 describe('export link (exportLinks)', () => {
   it('returns the host link and gives the host the parameters only; nothing is built or written', async () => {
@@ -390,6 +414,42 @@ describe('openExport', () => {
     await vi.waitFor(() => expect(runningExports()).toBe(0));
     expect((slow[1] as RequestInit).signal!.aborted).toBe(true);
     expect(fetched(fetchImpl)).not.toContain(photoLink(3));
+  });
+
+  it('stops waiting to retry a download at once when the reader cancels', async () => {
+    const routes = fixture();
+    routes[photoLink(2)] = { status: 503, json: { message: 'busy' } };
+    // A retry would wait about a minute; cancelling must not wait for it.
+    const { gw, fetchImpl } = gatewayFor(routes, { retryBaseDelayMs: 60_000, retryBudgetMs: 600_000 });
+    const opened = await gw.openExport(REQUEST);
+    if (!opened.ok) throw new Error('not opened');
+    const reader = opened.body.getReader();
+    void (async () => {
+      for (;;) if ((await reader.read()).done) return;
+    })().catch(() => undefined);
+    await vi.waitFor(() => expect(fetched(fetchImpl)).toContain(photoLink(2)));
+    await new Promise(resolve => setTimeout(resolve, 20));
+    const cancelledAt = Date.now();
+    await reader.cancel();
+    await vi.waitFor(() => expect(runningExports()).toBe(0), { timeout: 1_000 });
+    expect(Date.now() - cancelledAt).toBeLessThan(1_000);
+    // No second attempt and no later photo.
+    expect(fetched(fetchImpl).filter(url => url === photoLink(2))).toHaveLength(1);
+    expect(fetched(fetchImpl)).not.toContain(photoLink(3));
+  });
+
+  it('refuses a person who is not a user of the project (actAs, actAsProjects own)', async () => {
+    const routes = fixture();
+    routes[`${P}/users`] = {
+      json: list([{ data: { userId: 'u1', userType: 'end_user', email: 'someone.else@example.test' } }]),
+    };
+    const { gw, fetchImpl } = gatewayFor(routes, { policy: { actAsProjects: 'own' } });
+    const opened = await gw.openExport(REQUEST, { actAs: { email: 'person@example.test' } });
+    expect(opened.ok).toBe(false);
+    if (!opened.ok) expect(opened.result.refused).toBe('project_not_allowed');
+    // Only the project's users were read: no list of the export, no photo.
+    expect(fetched(fetchImpl).every(url => url === `${P}/users`)).toBe(true);
+    expect(runningExports()).toBe(0);
   });
 
   it('counts a stream against the concurrent exports until it has ended', async () => {
