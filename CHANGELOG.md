@@ -10,15 +10,19 @@
   in the change feed (`/2.3/.../tasks/changes`), not on the task, so the tool
   reads the task list and the feed and keeps the latest value per task.
   Filters: `state` (default `open`), `usage`, `typeId` (sent to Dalux),
-  `responsibleUserId`, `createdByUserId`, `workpackageId`. Open tasks first,
-  longest waiting on top; `limit` rows (default 100, max 500), the counts
-  always cover every task read.
+  `responsibleUserId`, `createdByUserId`, `workpackageId`, and a period
+  (`since`/`until` on the last change or, with `periodOf: created`, the
+  creation date; `until` is exclusive). Open tasks first, longest waiting on
+  top; closed tasks last, newest on top; `limit` rows (default 100, max 500),
+  the counts always cover every task read. The note says when the change
+  feed has more than 25 pages: it is read from its start, so the latest
+  changes are then missing and a status can be out of date.
 - New read tool `dalux_quality_overview`: per inspection and test plan its
   work package, number of control points, Dalux's planned, ongoing and
   completed counts summed over the control points, and its registrations by
   status, with totals.
 - New read tool `dalux_form_overview`: forms and checklists counted by status
-  and by template, newest first, with filters for `since`, `template`,
+  and by template, newest first, with filters for `since`, `until`, `template`,
   `status`, `createdByUserId` and `workpackageId`.
 - All three answer in a fixed form (`counts`, rows, `complete`, `truncated`,
   `note`), read at most 25 pages per list and keep nothing between calls.
