@@ -18,8 +18,11 @@ A [Model Context Protocol](https://modelcontextprotocol.io) server for the [Dalu
 | `dalux_list_projects`, `dalux_get_project` | Projects and project templates, project metadata; `dalux_get_project` adds a `license` summary of the enabled modules (Box/Field tier, restrictions). |
 | `dalux_list_project_users` | Users on a project. |
 | `dalux_list_tasks`, `dalux_get_task`, `dalux_get_task_changes`, `dalux_list_task_attachments` | Tasks, approvals, safety issues and observations; change feed; attachments. |
+| `dalux_task_overview` | Every task, defect, approval and safety item with its current status, responsible user, assigned role and work package (from the change feed, since the task itself has no status), counts by status, type and responsible; filters for open/closed, usage, type, responsible, creator and work package. |
 | `dalux_list_forms`, `dalux_get_form`, `dalux_list_form_attachments` | Forms and checklists with their answers. |
+| `dalux_form_overview` | Forms and checklists counted by status and template, newest first; filters for date, template, status, creator and work package. |
 | `dalux_list_quality_plans` | Inspection and test plans, items, zones, registrations. |
+| `dalux_quality_overview` | Progress per inspection and test plan: control points, Dalux's planned/ongoing/completed counts and registrations by status, with totals. |
 | `dalux_export_quality_plans` | All inspection and test plans of a project with control points, registrations (answered fields, status, author, location) and their photos, as one ZIP archive. Returns a short-lived download link or a local path, not the content. See [Exports](#exports). |
 | `dalux_list_work_packages` | Work packages. |
 | `dalux_list_file_areas`, `dalux_list_folders`, `dalux_list_files`, `dalux_list_version_sets` | Box structure and file metadata (`includeProperties` adds file properties to file lists). |

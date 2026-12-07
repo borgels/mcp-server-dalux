@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.7.0
+
+- New read tool `dalux_task_overview`: every task, defect, approval, safety
+  issue, safety observation and good practice on a project with its current
+  status, open or closed, responsible user, assigned role, work package, type,
+  location and last change, and counts by status, usage, type and open per
+  responsible user. The Dalux Build API gives status and responsible user only
+  in the change feed (`/2.3/.../tasks/changes`), not on the task, so the tool
+  reads the task list and the feed and keeps the latest value per task.
+  Filters: `state` (default `open`), `usage`, `typeId` (sent to Dalux),
+  `responsibleUserId`, `createdByUserId`, `workpackageId`, and a period
+  (`since`/`until` on the last change or, with `periodOf: created`, the
+  creation date; `until` is exclusive). Open tasks first, longest waiting on
+  top; closed tasks last, newest on top; `limit` rows (default 100, max 500),
+  the counts always cover every task read. The note says when the change
+  feed has more than 25 pages: it is read from its start, so the latest
+  changes are then missing and a status can be out of date.
+- New read tool `dalux_quality_overview`: per inspection and test plan its
+  work package, number of control points, Dalux's planned, ongoing and
+  completed counts summed over the control points, and its registrations by
+  status, with totals.
+- New read tool `dalux_form_overview`: forms and checklists counted by status
+  and by template, newest first, with filters for `since`, `until`, `template`,
+  `status`, `createdByUserId` and `workpackageId`.
+- All three answer in a fixed form (`counts`, rows, `complete`, `truncated`,
+  `note`), read at most 25 pages per list and keep nothing between calls.
 ## 0.6.3
 
 - Download redirects: a redirect off the API origin is followed only when
