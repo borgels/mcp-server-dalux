@@ -24,7 +24,7 @@
     "mcp-server-dalux": "./dist/transports/stdio.js"
   },
   "scripts": {
-    "build": "tsup src/transports/stdio.ts src/transports/http.ts src/gateway.ts src/dalux/media-worker.ts --format esm --dts --clean --sourcemap",
+    "build": "tsup",
     "dev": "tsx src/transports/stdio.ts",
     "dev:http": "tsx src/transports/http.ts",
     "typecheck": "tsc --noEmit",
@@ -72,6 +72,7 @@
     "@types/node": "^26.6.6",
     "@types/pngjs": "^6.0.5",
     "ajv": "^8.20.0",
+    "esbuild": "0.27.2",
     "tsup": "^8.5.1",
     "tsx": "^4.23.15",
     "typescript": "^6.0.3",

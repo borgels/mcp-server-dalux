@@ -1,6 +1,5 @@
-import { existsSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
+import { WORKER_SOURCE } from './worker-source.js';
 
 /**
  * Work on a file the caller cannot trust (a photo to scale, a PDF to read) runs in a worker thread, one at a time per
@@ -36,13 +35,18 @@ export const DEFAULT_SANDBOX_MEMORY_BYTES = 640 * 1024 * 1024;
 const WATCH_INTERVAL_MS = 10;
 const RESOURCE_LIMITS = { maxOldGenerationSizeMb: 256, maxYoungGenerationSizeMb: 32, stackSizeMb: 4, codeRangeSizeMb: 64 };
 
-/** The worker's file: built (dist/dalux/media-worker.js) or, in development and tests, the source. */
+let inlineWorker: URL | undefined;
+
+/**
+ * The worker's code. Built: the bundled worker from src/dalux/worker-source.ts as a data: URL, so no file of its own has
+ * to be found at run time (a host may bundle this package). From source (tsx, vitest): src/dalux/media-worker.ts through
+ * tsx's loader, which needs only the temp directory.
+ */
 function workerFile(): { url: URL; execArgv: string[]; env: Record<string, string> } {
-  for (const candidate of ['./media-worker.js', './dalux/media-worker.js', '../dalux/media-worker.js']) {
-    const url = new URL(candidate, import.meta.url);
-    if (existsSync(fileURLToPath(url))) return { url, execArgv: [], env: {} };
+  if (WORKER_SOURCE) {
+    inlineWorker ??= new URL(`data:text/javascript;base64,${Buffer.from(WORKER_SOURCE).toString('base64')}`);
+    return { url: inlineWorker, execArgv: [], env: {} };
   }
-  // Running from source (tsx, vitest): the TypeScript file through tsx's loader, which needs only the temp directory.
   const env: Record<string, string> = {};
   for (const name of ['TEMP', 'TMP', 'TMPDIR']) {
     const value = process.env[name];

@@ -24,7 +24,10 @@
   `#` escapes in names decoded; an indirect `/Filter` looked up; every Flate
   stage of a chain counted; unknown length, LZW, run-length, ASCII filters,
   Crypt and encryption refused with the reason), then the text page by page
-  up to the character limit and at most 100 pages per answer.
+  up to the character limit and at most 100 pages per answer. The worker is
+  bundled with its libraries into the package's code and started from a
+  data: URL, so it needs no file of its own at run time, also when a host
+  bundles this package (`tsup.config.ts`, NOTICE lists the bundled licenses).
 - `show_file` shows one Box file revision: an image as `image` content, a PDF
   or text file as its text; other formats point to `get_file_link`.
 - Nothing is kept: each file is fetched, prepared in memory and let go; the
