@@ -735,6 +735,7 @@ export const FIXED_CORPUS: readonly string[] = [
   "Status, responsible user and assigned role come from the Dalux change feed; a task without changes has state unknown.",
   "Summarised the changes since a date.",
   "T00:00:00Z",
+  "TMPDIR",
   "Target folder for a NEW file.",
   "Task Overview (Dalux Field)",
   "Task type id (a task’s type.typeId); filtered by Dalux.",

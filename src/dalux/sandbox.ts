@@ -37,13 +37,18 @@ const WATCH_INTERVAL_MS = 10;
 const RESOURCE_LIMITS = { maxOldGenerationSizeMb: 256, maxYoungGenerationSizeMb: 32, stackSizeMb: 4, codeRangeSizeMb: 64 };
 
 /** The worker's file: built (dist/dalux/media-worker.js) or, in development and tests, the source. */
-function workerFile(): { url: URL; execArgv: string[] } {
+function workerFile(): { url: URL; execArgv: string[]; env: Record<string, string> } {
   for (const candidate of ['./media-worker.js', './dalux/media-worker.js', '../dalux/media-worker.js']) {
     const url = new URL(candidate, import.meta.url);
-    if (existsSync(fileURLToPath(url))) return { url, execArgv: [] };
+    if (existsSync(fileURLToPath(url))) return { url, execArgv: [], env: {} };
   }
-  // Running from source (tsx, vitest): the TypeScript file through tsx's loader.
-  return { url: new URL('./media-worker.ts', import.meta.url), execArgv: ['--import', 'tsx'] };
+  // Running from source (tsx, vitest): the TypeScript file through tsx's loader, which needs only the temp directory.
+  const env: Record<string, string> = {};
+  for (const name of ['TEMP', 'TMP', 'TMPDIR']) {
+    const value = process.env[name];
+    if (value) env[name] = value;
+  }
+  return { url: new URL('./media-worker.ts', import.meta.url), execArgv: ['--import', 'tsx'], env };
 }
 
 let queue: Promise<unknown> = Promise.resolve();
@@ -61,7 +66,7 @@ function runNow(job: SandboxJob, options: SandboxOptions): Promise<SandboxOutcom
   if (Date.now() >= options.deadline) return Promise.resolve({ ok: false, reason: 'time_limit' });
   const limit = options.memoryLimitBytes ?? DEFAULT_SANDBOX_MEMORY_BYTES;
   return new Promise(resolve => {
-    const { url, execArgv } = workerFile();
+    const { url, execArgv, env } = workerFile();
     let settled = false;
     let worker: Worker;
     try {
@@ -71,7 +76,7 @@ function runNow(job: SandboxJob, options: SandboxOptions): Promise<SandboxOutcom
         execArgv,
         stdout: true,
         stderr: true,
-        env: {},
+        env,
       });
     } catch {
       resolve({ ok: false, reason: 'failed' });
