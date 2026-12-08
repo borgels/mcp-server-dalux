@@ -61,12 +61,20 @@ Projects can be named by number or name; the server finds the project. The Dalux
 
 ## Quick start
 
-Requires Node.js 22 or later, a Dalux API key and your company's API base URL. Both are found in Dalux under company settings → API identities ([how to create one](docs/usage.md#1-create-a-dalux-api-identity)).
+Requires Node.js 22 or later, a Dalux API key and your company's API base URL. Both are found in Dalux under company settings → API identities ([how to create one](docs/usage.md#1-create-a-dalux-api-identity)). The package is not on npm; install it from the tarball attached to a [GitHub release](https://github.com/borgels/mcp-server-dalux/releases) (replace `0.11.0` with the version you want):
+
+```bash
+npm install -g https://github.com/borgels/mcp-server-dalux/releases/download/v0.11.0/mcp-server-dalux-0.11.0.tgz
+```
+
+This puts the `mcp-server-dalux` command (the stdio server) on your PATH. Or build from source:
 
 ```bash
 git clone https://github.com/borgels/mcp-server-dalux.git
 cd mcp-server-dalux
-npm ci && npm run build
+npm ci
+npm run build
+# the stdio server is then: node dist/transports/stdio.js
 ```
 
 Claude Code:
@@ -74,7 +82,7 @@ Claude Code:
 ```bash
 claude mcp add dalux \
   --env DALUX_API_KEY=<key> --env DALUX_BASE_URL=<API base URL> \
-  -- node /path/to/mcp-server-dalux/dist/transports/stdio.js
+  -- mcp-server-dalux
 ```
 
 Claude Desktop (`claude_desktop_config.json`), or any client that starts stdio servers:
@@ -83,8 +91,7 @@ Claude Desktop (`claude_desktop_config.json`), or any client that starts stdio s
 {
   "mcpServers": {
     "dalux": {
-      "command": "node",
-      "args": ["/path/to/mcp-server-dalux/dist/transports/stdio.js"],
+      "command": "mcp-server-dalux",
       "env": {
         "DALUX_API_KEY": "<key>",
         "DALUX_BASE_URL": "<API base URL>"
@@ -93,6 +100,8 @@ Claude Desktop (`claude_desktop_config.json`), or any client that starts stdio s
   }
 }
 ```
+
+From a source checkout, use `"command": "node"` with `"args": ["/path/to/mcp-server-dalux/dist/transports/stdio.js"]` instead.
 
 ### Docker
 
@@ -137,6 +146,12 @@ npm run typecheck
 npm test
 DALUX_API_KEY=<key> DALUX_BASE_URL=<API base URL> npm run smoke:live   # read-only check against a real account
 ```
+
+## Releasing
+
+1. Bump the version in `package.json`, `server.json` (`version`) and `src/version.ts`; CI checks that `package.json` and `server.json` agree. Update `CHANGELOG.md`. Merge.
+2. Tag the merged commit and push the tag: `git tag vX.Y.Z && git push origin vX.Y.Z`.
+3. `release.yml` tests and packs the tarball and attaches it to a GitHub release for the tag; `publish.yml` pushes the `vX.Y.Z` image. Publishing to npm and the MCP Registry is off until the package is on npm; the header of `.github/workflows/release.yml` says how to turn it on.
 
 ## License
 
